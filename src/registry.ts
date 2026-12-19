@@ -58,6 +58,18 @@ const FULL_ACCESS_OPERATIONS = new Set([
   'forge-recipes.runs.store',
   // Replaces the key pair Forge uses to reach the server.
   'organizations.servers.key.update',
+  // Deletions whose permissions also cover everyday writes, so they are listed one by one.
+  // A deleted domain or certificate takes the site off that address; removing a PHP version
+  // breaks the sites that use it; removing an SSH key can lock people out; clearing a log
+  // destroys the evidence for whatever went wrong.
+  'organizations.servers.sites.domains.destroy',
+  'organizations.servers.sites.domains.certificates.destroy',
+  'organizations.servers.php.versions.destroy',
+  'organizations.servers.ssh-keys.destroy',
+  'organizations.servers.logs.destroy',
+  'organizations.servers.sites.logs.application.destroy',
+  'organizations.servers.sites.logs.nginx-access.destroy',
+  'organizations.servers.sites.logs.nginx-error.destroy',
 ]);
 
 export function requiredAccess(op: Operation): GrantLevel {

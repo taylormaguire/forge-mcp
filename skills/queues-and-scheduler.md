@@ -40,6 +40,11 @@ Workers load the application once, so they run old code until restarted.
 
 ## When jobs are not processing
 1. `list_background_processes`: is the worker `running`? If it is `fatal` or `backoff`, read `get_background_process_log`.
-2. `run_command` with `php artisan queue:failed` to see failed jobs and their exceptions.
-3. `get_site_log` for the application log around the failure time.
-4. Fix the cause, then `background_process_action` with `restart`. Retrying failed jobs (`php artisan queue:retry all`) re-runs their side effects, so check with the user first.
+2. `failed_jobs` with action `list` shows the failed jobs, their queues and when they failed.
+3. `get_site_log` with `search` set to the job's class, or `since` set to the failure time, finds the exception and its stack trace.
+4. Fix the cause, then `background_process_action` with `restart`.
+
+## Failed jobs
+`failed_jobs` runs Artisan in the site's directory:
+- `retry` with `ids`, or `["all"]`, puts jobs back on the queue. A retried job runs its side effects again, such as charging a card or sending an email, so check with the user first and retry after the cause is fixed.
+- `forget` with `ids` deletes jobs without running them; `flush` deletes every failed job. Neither can be undone, so say which jobs will go.

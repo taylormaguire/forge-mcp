@@ -13,6 +13,8 @@ export interface OperationToolSpec {
   text?: boolean;
   /** Body fields left out of the tool; they stay reachable through call_api. */
   omit?: string[];
+  /** The operation reaches past Forge and the user's servers; see ToolDef.openWorld. */
+  openWorld?: boolean;
 }
 
 const PATH_ARG_NAMES: Record<string, string> = {
@@ -21,6 +23,24 @@ const PATH_ARG_NAMES: Record<string, string> = {
   providerRegion: 'region_id',
   providerSize: 'size_id',
   vpcId: 'vpc_id',
+};
+
+// Where an agent finds each ID, so a tool's arguments say which tool to call first.
+const ID_SOURCES: Record<string, string> = {
+  server: 'Find it with list_servers.',
+  site: 'Find it with search_sites.',
+  deployment: 'Find it with list_deployments.',
+  domainRecord: 'Find it with list_domains.',
+  certificate: 'Find it with list_domain_certificates.',
+  command: 'run_command returns it.',
+  database: 'Find it with list_databases.',
+  databaseUser: 'Find it with list_database_users.',
+  backupConfiguration: 'Find it with list_backup_configurations.',
+  backup: 'Find it with list_backups.',
+  backgroundProcess: 'Find it with list_background_processes.',
+  event: 'Find it with list_server_events.',
+  provider: 'Find it with list_providers.',
+  providerRegion: 'Find it with list_provider_regions.',
 };
 
 function snake(name: string): string {
@@ -71,7 +91,9 @@ export function buildInput(
       add(arg, { type: 'integer', description: 'The server ID. Optional: it is looked up from the site when left out.' }, 'path');
       continue;
     }
-    add(arg, { type: param.type, description: param.description ?? `The ${snake(param.name).replace(/_/g, ' ')}${param.type === 'integer' ? ' ID' : ''}.` }, 'path');
+    const description = param.description ?? `The ${snake(param.name).replace(/_/g, ' ')}${param.type === 'integer' ? ' ID' : ''}`;
+    const source = ID_SOURCES[param.name];
+    add(arg, { type: param.type, description: `${description.replace(/\.$/, '')}.${source ? ` ${source}` : ''}` }, 'path');
     required.push(arg);
   }
 
@@ -125,6 +147,7 @@ export function operationTool(registry: Registry, spec: OperationToolSpec): Tool
     access,
     destructive: op.method === 'DELETE' || access === 'full',
     idempotent: op.method === 'GET' || op.method === 'PUT',
+    openWorld: spec.openWorld === true,
     handler: async (args, { forge }) => {
       const path: Record<string, unknown> = {};
       for (const [arg, name] of map.path) if (args[arg] !== undefined) path[name] = args[arg];

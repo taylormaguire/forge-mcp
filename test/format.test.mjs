@@ -1,7 +1,7 @@
 // Unit tests for .env handling and response shaping.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { applyEnvChanges, maskEnv, shapeResponse, tailLines } from '../dist/format.js';
+import { applyEnvChanges, filterLog, logLineTime, maskEnv, shapeResponse, tailLines } from '../dist/format.js';
 
 const MULTILINE = [
   'APP_ENV=production',
@@ -104,5 +104,43 @@ describe('shapeResponse', () => {
 
   test('an empty body becomes a plain acknowledgement', () => {
     assert.deepEqual(shapeResponse(null, options), { ok: true });
+  });
+});
+
+describe('filterLog', () => {
+  const LARAVEL = [
+    '[2026-12-19 06:59:59] production.INFO: Nightly report sent',
+    '[2026-12-19 07:00:00] production.ERROR: Card declined {"exception":"[object] (App\\\\Exceptions\\\\Declined)"}',
+    '#0 /home/forge/example.com/app/Services/PaymentGateway.php(42): charge()',
+    '#1 {main}',
+    '[2026-12-19 07:10:00] production.INFO: Cache cleared',
+    '',
+  ].join('\n');
+
+  test('a match inside a stack trace keeps the whole entry and nothing else', () => {
+    const result = filterLog(LARAVEL, { search: 'paymentgateway' });
+    assert.deepEqual(result.text.split('\n'), LARAVEL.split('\n').slice(1, 4));
+    assert.equal(result.matched, 1);
+    assert.equal(result.total, 3);
+  });
+
+  test('since keeps entries from that moment on, and drops lines with no time of their own', () => {
+    const result = filterLog(`stray line before any timestamp\n${LARAVEL}`, { since: Date.parse('2026-12-19T07:00:00Z') });
+    assert.match(result.text, /^\[2026-12-19 07:00:00\] production\.ERROR/);
+    assert.ok(!result.text.includes('Nightly report'));
+    assert.ok(!result.text.includes('stray line'));
+    assert.equal(result.matched, 2);
+  });
+
+  test('offsets in Laravel and Nginx access times are honoured; Nginx error times are read as UTC', () => {
+    // 09:00+02:00 and 08:30+01:00 are both before 08:00 UTC; 08:05 in the error log is after it.
+    const mixed = [
+      '[2026-12-19T09:00:00.123456+02:00] production.ERROR: from Laravel',
+      '203.0.113.9 - - [19/Dec/2026:08:30:00 +0100] "GET /checkout HTTP/2.0" 500 12',
+      '2026/12/19 08:05:00 [error] 1234#1234: upstream timed out',
+    ].join('\n');
+    const result = filterLog(mixed, { since: Date.parse('2026-12-19T08:00:00Z') });
+    assert.equal(result.text, '2026/12/19 08:05:00 [error] 1234#1234: upstream timed out');
+    assert.equal(logLineTime('#0 not a timestamp'), undefined);
   });
 });

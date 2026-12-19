@@ -20,6 +20,11 @@ export interface ToolDef {
   readOnly?: boolean;
   destructive?: boolean;
   idempotent?: boolean;
+  /**
+   * Whether the tool reaches past Forge and the user's servers: a cloud provider, a Git host,
+   * a certificate authority or backup storage, or code that can call anything.
+   */
+  openWorld?: boolean;
   handler: (args: Record<string, unknown>, context: ToolContext) => Promise<unknown>;
 }
 

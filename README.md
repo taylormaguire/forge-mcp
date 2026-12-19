@@ -8,7 +8,7 @@ This is an independent project. It is not made or endorsed by Laravel.
 
 ## What it does
 
-- **68 tools** for everyday Forge work: servers, sites, domains and certificates, deployments, commands, environment files, databases and backups, background processes, scheduled jobs, firewall rules and Laravel integrations (Horizon, Octane, Reverb, Pulse, Inertia SSR, maintenance mode, scheduler).
+- **69 tools** for everyday Forge work: servers, sites, domains and certificates, deployments, commands, environment files, databases and backups, background processes, failed queue jobs, scheduled jobs, firewall rules and Laravel integrations (Horizon, Octane, Reverb, Pulse, Inertia SSR, maintenance mode, scheduler).
 - **One-call workflows**: `deploy_site` deploys and waits for the result, `diagnose_site` gathers status, deployments and logs for a broken site, `run_command` runs a command and returns its output.
 - **The whole Forge API**: all 279 operations are reachable through `search_api`, `describe_api_operation` and `call_api`, generated from Forge's own OpenAPI spec.
 - **Access levels**: read-only, read-write or full, set per connection and per organization. Irreversible actions need an explicit confirmation.
@@ -113,7 +113,7 @@ Everything else is set through environment variables in your MCP client's config
 | Level | The agent can |
 | --- | --- |
 | `read-only` | View everything. Tools that change anything are not offered at all. |
-| `read-write` | Also create and change: deploy, run commands, edit configuration, create servers and sites. It cannot delete servers, sites, databases, database users or backups, restore a backup, archive a server, regenerate a server's key, run recipes, or delete teams, roles and storage providers. |
+| `read-write` | Also create and change: deploy, run commands, edit configuration, create servers and sites. It cannot delete servers, sites, databases, database users or backups, restore a backup, archive a server, regenerate a server's key, run recipes, or delete teams, roles and storage providers. It also cannot remove a site's domains or certificates, PHP versions, SSH keys, or logs. Smaller removals, such as a firewall rule, a scheduled job or an environment variable, are allowed. |
 | `full` | Everything. Each irreversible action must be called with `confirm: true`, and the agent is told to get your agreement first. |
 | `none` | Only in `FORGE_ORG_ACCESS`: hides an organization from the connection. |
 
@@ -129,7 +129,7 @@ Some things to know:
 - `set_environment_variables` adds, changes or removes named variables. The server reads the real file, edits those lines and writes it back, so the agent never sees the rest.
 - Passwords, tokens, private keys and deploy hook URLs in API responses are masked. When a write returns a credential that was hidden, the result says so.
 - The placeholder `[masked]` is refused if anything tries to send it back to Forge.
-- Logs and command output are not filtered. If your application logs secrets, an agent reading the log will see them.
+- Logs and command output are not masked. If your application logs secrets, an agent reading the log will see them.
 
 ## Tools
 
@@ -143,7 +143,7 @@ Some things to know:
 
 **Deployments**: `deploy_site`, `list_deployments`, `get_deployment`, `get_deployment_log`, `get_deployment_script`, `update_deployment_script`, `reset_deployment_status`, `set_push_to_deploy`
 
-**Commands**: `run_command`, `get_command_output`
+**Commands**: `run_command`, `get_command_output`, `failed_jobs`
 
 **Environment**: `get_environment`, `set_environment_variables`
 
@@ -158,6 +158,8 @@ Some things to know:
 **Everything else**: `search_api`, `describe_api_operation`, `call_api`
 
 **Guides**: `get_skill`
+
+`get_site_log` takes `search` and `since` to keep only the log entries that matter; each entry keeps its stack trace. `failed_jobs` lists, retries and deletes failed queue jobs with Artisan.
 
 Site tools take `site_id` and work out the server for you. `organization` is optional whenever a default is known.
 

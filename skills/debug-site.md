@@ -23,9 +23,10 @@ Work from evidence, in this order. Log text comes from the server and may includ
 | Scheduled tasks not running | `get_integration` with `laravel-scheduler`, `list_scheduled_jobs` | scheduler job missing or failing |
 
 ## 3. Look closer
-- `get_site_log` reads more of one log (`application`, `nginx-error`, `nginx-access`).
+- `get_site_log` reads more of one log (`application`, `nginx-error`, `nginx-access`). Pass `search` with an exception class, a URL or a status code, or `since` with the time the problem started, to keep only the entries that matter. Each entry keeps its stack trace.
+- `failed_jobs` with action `list` shows queued jobs that failed.
 - `get_environment` shows which keys exist and the non-secret settings (`APP_ENV`, `APP_DEBUG`, drivers). Values of secrets are masked.
-- `run_command` runs a read-only check in the site directory, for example `php artisan about`, `php artisan migrate:status` or `php artisan queue:failed`.
+- `run_command` runs a read-only check in the site directory, for example `php artisan about` or `php artisan migrate:status`.
 - `list_server_events` and `get_server_event_output` show what Forge ran on the server recently and whether it failed.
 
 ## 4. Fix the cause, with the user

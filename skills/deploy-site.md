@@ -45,4 +45,15 @@ Zero-downtime deployments can only be chosen when a site is created. Do not use 
 `set_push_to_deploy` turns automatic deployment on push on or off. It is on by default for new sites using GitHub, GitLab or Bitbucket. Sites on a custom Git provider need the deployment hook URL called from CI instead.
 
 ## Rolling back
-Forge keeps the last few releases of a zero-downtime site (4 by default; `update_site` sets `deployment_retention`). The Forge API has no rollback operation: the user rolls back from the site's Deployments page in the Forge dashboard. The alternative is to revert the commit and deploy again.
+The Forge API has no rollback operation, and `deploy_site` always deploys the latest commit on the site's branch. There are two ways back:
+
+- **Zero-downtime sites: roll back in the dashboard.** Forge keeps the last few releases (4 by default; `update_site` sets `deployment_retention`), and the user can switch back to one from the site's Deployments page. It is the fastest route and needs no new build.
+- **Any site: deploy a revert.** Revert the bad commit in the repository, push it to the site's branch, then `deploy_site`. With push to deploy on, the push may already have started the deployment, so check `list_deployments` before starting another.
+
+Before either, work out what you are going back to:
+1. `list_deployments` shows each deployment's commit. The last one that ended `finished` before the bad one is the release to return to.
+2. Neither route undoes migrations. If the bad release changed the schema, check with `run_command` and `php artisan migrate:status` that the older code still works with the database. Rolling a migration back with `migrate:rollback` deletes data, so agree it with the user first.
+3. `.env` changes are not part of a release. If the bad deployment came with new variables, decide with the user whether to undo them with `set_environment_variables`.
+4. Queue workers keep running the code they loaded. After the rollback, restart them with `background_process_action` or `run_command` and `php artisan queue:restart`.
+
+Then confirm the site with `diagnose_site`.

@@ -23,13 +23,15 @@ const SPECS: OperationToolSpec[] = [
   },
   {
     name: 'create_server',
+    openWorld: true,
     op: 'organizations.servers.store',
     title: 'Create server',
     description:
-      'Provision a new server. This starts billing with the provider. Set "provider" and fill the matching provider object: for Laravel VPS use provider "laravel" with laravel.region_id and laravel.size_id; other providers also need credential_id from list_server_credentials. Look up valid regions and sizes with list_providers, list_provider_regions and list_provider_sizes first. Read the provision-server skill before using this.',
+      'Provision a new server. This starts billing with the provider. Set "provider" and fill the matching provider object: for Laravel VPS use provider "laravel" with laravel.region_id and laravel.size_id; other providers also need credential_id from list_server_credentials. Look up valid regions and sizes with list_providers, list_provider_regions and list_provider_sizes first. Provisioning takes several minutes: follow it with get_server until the server is ready. Read the provision-server skill before using this.',
   },
   {
     name: 'delete_server',
+    openWorld: true,
     op: 'organizations.servers.destroy',
     title: 'Delete server',
     description: 'Delete a server from Forge and destroy it at the provider, with every site and database on it. Set preserve_at_provider to true to remove it from Forge only.',
@@ -108,10 +110,11 @@ const SPECS: OperationToolSpec[] = [
   },
   {
     name: 'create_site',
+    openWorld: true,
     op: 'organizations.servers.sites.store',
     title: 'Create site',
     description:
-      'Create a site on a server. "name" is the domain, or the subdomain when domain_mode is "on-forge". Zero-downtime deployments can only be chosen now, not added later. Read the create-site skill before using this.',
+      'Create a site on a server. "name" is the domain, or the subdomain when domain_mode is "on-forge". Zero-downtime deployments can only be chosen now, not added later. Afterwards set the .env with set_environment_variables and deploy with deploy_site. Read the create-site skill before using this.',
     omit: ['private_deploy_key', 'statamic_super_user_password'],
   },
   {
@@ -128,9 +131,10 @@ const SPECS: OperationToolSpec[] = [
   },
   {
     name: 'update_site_repository',
+    openWorld: true,
     op: 'organizations.servers.sites.git.update',
     title: 'Set site repository',
-    description: 'Connect a site to a Git repository and branch, or switch it to a different one.',
+    description: 'Connect a site to a Git repository and branch, or switch it to a different one. The site keeps running its current code until the next deploy_site.',
     omit: ['per_account_private_key'],
   },
   {
@@ -144,7 +148,7 @@ const SPECS: OperationToolSpec[] = [
     name: 'update_nginx_config',
     op: 'organizations.servers.sites.nginx.update',
     title: 'Update site Nginx config',
-    description: 'Replace a site\'s Nginx configuration. Read the current config first and change only what is needed; a broken config takes the site down.',
+    description: 'Replace a site\'s Nginx configuration. Read the current config first and change only what is needed; a broken config takes the site down. Check the site with diagnose_site afterwards.',
   },
 
   // Domains and certificates
@@ -180,10 +184,11 @@ const SPECS: OperationToolSpec[] = [
   },
   {
     name: 'create_certificate',
+    openWorld: true,
     op: 'organizations.servers.sites.domains.certificates.store',
     title: 'Add certificate to domain',
     description:
-      'Add a certificate to a domain. For a free certificate use type "letsencrypt" and set letsencrypt.verification_method: "dns-01" works for wildcards and proxied domains but needs a CNAME first; "http-01" needs the domain already resolving to the server on port 80.',
+      'Add a certificate to a domain. For a free certificate use type "letsencrypt" and set letsencrypt.verification_method: "dns-01" works for wildcards and proxied domains but needs a CNAME first; "http-01" needs the domain already resolving to the server on port 80. Follow its status with list_domain_certificates.',
     omit: ['existing'],
   },
 
@@ -192,14 +197,14 @@ const SPECS: OperationToolSpec[] = [
     name: 'list_deployments',
     op: 'organizations.servers.sites.deployments.index',
     title: 'List deployments',
-    description: 'List a site\'s deployments, newest first, with status, commit and timing.',
+    description: 'List a site\'s deployments, newest first, with status, commit and timing. get_deployment_log reads the output of one.',
     defaultQuery: { sort: '-created_at' },
   },
   {
     name: 'get_deployment',
     op: 'organizations.servers.sites.deployments.show',
     title: 'Get deployment',
-    description: 'Get one deployment\'s status, commit and timing.',
+    description: 'Get one deployment\'s status, commit and timing. Read its output with get_deployment_log.',
   },
   {
     name: 'get_deployment_log',
@@ -220,7 +225,7 @@ const SPECS: OperationToolSpec[] = [
     op: 'organizations.servers.sites.deployments.script.update',
     title: 'Update deployment script',
     description:
-      'Replace a site\'s deployment script. Read it first. On zero-downtime sites keep the $CREATE_RELEASE(), $ACTIVATE_RELEASE() and $RESTART_QUEUES() macros, or deployments stop working.',
+      'Replace a site\'s deployment script. Read it first. On zero-downtime sites keep the $CREATE_RELEASE(), $ACTIVATE_RELEASE() and $RESTART_QUEUES() macros, or deployments stop working. The change applies from the next deploy_site.',
   },
   {
     name: 'reset_deployment_status',
@@ -249,7 +254,7 @@ const SPECS: OperationToolSpec[] = [
     name: 'create_database',
     op: 'organizations.servers.database.schemas.store',
     title: 'Create database',
-    description: 'Create a database on a server, optionally with a new user. Have the user choose the password; never invent one silently.',
+    description: 'Create a database on a server, optionally with a new user. Have the user choose the password; never invent one silently. Then point the site at it with set_environment_variables (DB_DATABASE, DB_USERNAME, DB_PASSWORD).',
   },
   {
     name: 'delete_database',
@@ -267,7 +272,7 @@ const SPECS: OperationToolSpec[] = [
     name: 'create_database_user',
     op: 'organizations.servers.database.users.store',
     title: 'Create database user',
-    description: 'Create a database user and grant it access to databases on the server.',
+    description: 'Create a database user and grant it access to databases on the server. Find database IDs with list_databases.',
   },
   {
     name: 'list_backup_configurations',
@@ -283,12 +288,14 @@ const SPECS: OperationToolSpec[] = [
   },
   {
     name: 'run_backup',
+    openWorld: true,
     op: 'organizations.servers.database.backups.instances.store',
     title: 'Run backup now',
-    description: 'Take a backup now under an existing backup configuration. Worth doing before a risky migration.',
+    description: 'Take a backup now under an existing backup configuration. Worth doing before a risky migration. Follow it with list_backups.',
   },
   {
     name: 'restore_backup',
+    openWorld: true,
     op: 'organizations.servers.database.backups.instances.restores.store',
     title: 'Restore backup',
     description: 'Restore a backup into a database, overwriting what the database holds now.',
@@ -305,7 +312,7 @@ const SPECS: OperationToolSpec[] = [
     name: 'create_background_process',
     op: 'organizations.servers.background-processes.store',
     title: 'Create background process',
-    description: 'Create a Supervisor-managed background process, for example a queue worker. Pass site_id to tie it to a site.',
+    description: 'Create a Supervisor-managed background process, for example a queue worker. Pass site_id to tie it to a site. Check it started with list_background_processes, and read get_background_process_log if it did not.',
   },
   {
     name: 'background_process_action',

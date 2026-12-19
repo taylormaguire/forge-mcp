@@ -42,6 +42,47 @@ export function tailLines(text: string, maxLines: number): { text: string; trunc
   return { text: lines.slice(-maxLines).join('\n'), truncated: true, totalLines: lines.length };
 }
 
+const MONTHS: Record<string, string> = {
+  Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06',
+  Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12',
+};
+
+/** The time a log line starts with, for Laravel, Nginx error and Nginx access logs. Times without an offset are read as UTC. */
+export function logLineTime(line: string): number | undefined {
+  let match = /^\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?\]/.exec(line);
+  if (match) return Date.parse(`${match[1]}T${match[2]}${match[3] ?? 'Z'}`);
+  match = /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}:\d{2}:\d{2})/.exec(line);
+  if (match) return Date.parse(`${match[1]}-${match[2]}-${match[3]}T${match[4]}Z`);
+  match = /^\S+ \S+ \S+ \[(\d{2})\/(\w{3})\/(\d{4}):(\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})\]/.exec(line);
+  if (match && MONTHS[match[2] as string]) {
+    return Date.parse(`${match[3]}-${MONTHS[match[2] as string]}-${match[1]}T${match[4]}${match[5]}:${match[6]}`);
+  }
+  return undefined;
+}
+
+/**
+ * Keeps the log entries that contain `search` (ignoring case) and start at or after `since`.
+ * An entry is a timestamped line plus the lines after it, such as a stack trace, so a match
+ * anywhere in an exception keeps the whole exception.
+ */
+export function filterLog(text: string, filter: { search?: string; since?: number }): { text: string; matched: number; total: number } {
+  const entries: { time: number | undefined; lines: string[] }[] = [];
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  for (const line of lines) {
+    const time = logLineTime(line);
+    const current = entries.at(-1);
+    if (time === undefined && current) current.lines.push(line);
+    else entries.push({ time, lines: [line] });
+  }
+  const needle = filter.search?.toLowerCase();
+  const kept = entries.filter((entry) => {
+    if (filter.since !== undefined && (entry.time === undefined || entry.time < filter.since)) return false;
+    return needle === undefined || entry.lines.join('\n').toLowerCase().includes(needle);
+  });
+  return { text: kept.flatMap((entry) => entry.lines).join('\n'), matched: kept.length, total: entries.length };
+}
+
 interface EnvSegment {
   /** The source lines. A quoted value that spans several lines is one segment. */
   lines: string[];

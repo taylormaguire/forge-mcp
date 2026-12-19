@@ -73,6 +73,11 @@ describe('tool surface', () => {
     assert.ok(deleteServer);
     assert.ok('confirm' in deleteServer.inputSchema.properties);
     assert.equal(deleteServer.annotations.destructiveHint, true);
+
+    // Only tools that reach a provider, Git host, certificate authority or arbitrary code are open-world.
+    const openWorld = (name) => tools.find((tool) => tool.name === name).annotations.openWorldHint;
+    for (const name of ['delete_server', 'deploy_site', 'run_command', 'create_certificate', 'call_api']) assert.equal(openWorld(name), true, name);
+    for (const name of ['list_servers', 'get_environment', 'create_firewall_rule']) assert.equal(openWorld(name), false, name);
     await full.close();
   });
 
@@ -305,6 +310,44 @@ describe('workflows', () => {
     await client.close();
     await mock.close();
   });
+
+  test('failed_jobs turns an action into the matching Artisan command and refuses anything else', async () => {
+    const mock = await startMockForge();
+    const client = await connect(mock);
+    const posted = () => mock.state.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/commands')).map((r) => r.body.command);
+
+    const retried = await call(client, 'failed_jobs', { site_id: 10, action: 'retry', ids: ['9f1c-aa', '42'] });
+    assert.equal(retried.isError, false);
+    const forgot = await call(client, 'failed_jobs', { site_id: 10, action: 'forget', ids: ['9f1c-aa', '42'] });
+    assert.equal(forgot.isError, false);
+    assert.deepEqual(posted(), ['php artisan queue:retry 9f1c-aa 42', 'php artisan queue:forget 9f1c-aa && php artisan queue:forget 42']);
+
+    for (const args of [
+      { action: 'forget', ids: ['all'] },
+      { action: 'retry', ids: ['1; rm -rf /'] },
+      { action: 'retry' },
+    ]) {
+      const refused = await call(client, 'failed_jobs', { site_id: 10, ...args });
+      assert.ok(refused.isError, JSON.stringify(args));
+    }
+    assert.equal(posted().length, 2);
+    await client.close();
+    await mock.close();
+  });
+
+  test('get_site_log keeps only the entries that match a search', async () => {
+    const mock = await startMockForge();
+    const client = await connect(mock);
+    const found = await call(client, 'get_site_log', { site_id: 10, search: 'something BROKE' });
+    assert.equal(found.json.content, 'production.ERROR: Something broke');
+    assert.match(found.json.note, /1 of 1 entries matched/);
+    const none = await call(client, 'get_site_log', { site_id: 10, search: 'payment' });
+    assert.equal(none.json.content, '');
+    const badTime = await call(client, 'get_site_log', { site_id: 10, since: 'yesterday' });
+    assert.ok(badTime.isError);
+    await client.close();
+    await mock.close();
+  });
 });
 
 describe('secrets', () => {
@@ -432,6 +475,19 @@ describe('access levels', () => {
     });
     assert.ok(result.isError);
     assert.match(result.text, /needs full access/);
+
+    // Removing a domain or a PHP version shares its permission with everyday writes, so it is listed by name.
+    for (const [operation_id, path_params] of [
+      ['organizations.servers.sites.domains.destroy', { server: 1, site: 10, domainRecord: 3 }],
+      ['organizations.servers.php.versions.destroy', { server: 1, phpVersion: 2 }],
+    ]) {
+      const refused = await call(client, 'call_api', { operation_id, path_params, confirm: true });
+      assert.ok(refused.isError, operation_id);
+      assert.match(refused.text, /needs full access/);
+    }
+    // Smaller deletions stay at read-write, as on Laravel Cloud.
+    const described = await call(client, 'describe_api_operation', { operation_id: 'organizations.servers.firewall-rules.destroy' });
+    assert.equal(described.json.access, 'read-write');
     assert.equal(writes(mock.state), before);
     await client.close();
   });

@@ -121,6 +121,8 @@ export function fallbackTools(forge: Forge, curatedByOperation: Map<string, stri
     access: 'read-only',
     readOnly: grantCeiling === 'read-only',
     destructive: ACCESS_RANK[grantCeiling] > ACCESS_RANK['read-only'],
+    // Some operations reach providers, Git hosts or storage, and this tool can run any of them.
+    openWorld: true,
     handler: async (args) => {
       const op = registry.find(String(args.operation_id));
       if (!op) throw new ToolError(`No operation called "${String(args.operation_id)}". Find the right ID with search_api.`);
