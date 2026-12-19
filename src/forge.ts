@@ -33,6 +33,10 @@ export class Forge {
 
   /** Lists the organizations the token can reach, minus any hidden with FORGE_ORG_ACCESS. */
   async listOrganizations(): Promise<Organization[]> {
+    return (await this.allOrganizations()).filter((org) => accessForOrg(this.config, org.slug) !== 'none');
+  }
+
+  private async allOrganizations(): Promise<Organization[]> {
     if (!this.organizations) {
       const found: Organization[] = [];
       let cursor: string | undefined;
@@ -50,18 +54,23 @@ export class Forge {
       }
       this.organizations = found;
     }
-    return this.organizations.filter((org) => accessForOrg(this.config, org.slug) !== 'none');
+    return this.organizations;
   }
 
   async resolveOrganization(requested: unknown): Promise<string> {
-    if (typeof requested === 'string' && requested.trim() !== '') {
-      const slug = requested.trim();
-      if (accessForOrg(this.config, slug) === 'none') {
-        throw new ToolError(`The organization "${slug}" is hidden from this connection by FORGE_ORG_ACCESS.`);
+    const named = typeof requested === 'string' && requested.trim() !== '' ? requested.trim() : this.config.defaultOrg;
+    if (named !== undefined) {
+      // Only a slug the token lists is used, spelled as Forge spells it. Forge may match slugs loosely,
+      // for example ignoring case, so "ACME" must not slip past FORGE_ORG_ACCESS=acme=none.
+      const all = await this.allOrganizations();
+      const org = all.find((o) => o.slug === named) ?? all.find((o) => o.slug.toLowerCase() === named.toLowerCase());
+      if (!org || accessForOrg(this.config, org.slug) === 'none') {
+        if (org) throw new ToolError(`The organization "${org.slug}" is hidden from this connection by FORGE_ORG_ACCESS.`);
+        const visible = (await this.listOrganizations()).map((o) => o.slug);
+        throw new ToolError(`This token cannot reach an organization called "${named}". It can reach: ${visible.join(', ') || 'none'}.`);
       }
-      return slug;
+      return org.slug;
     }
-    if (this.config.defaultOrg) return this.config.defaultOrg;
     const orgs = await this.listOrganizations();
     if (orgs.length === 1 && orgs[0]) return orgs[0].slug;
     if (orgs.length === 0) throw new ToolError('This Forge token has no organizations it can use.');
@@ -132,7 +141,7 @@ export class Forge {
       throw new ToolError(`The organization "${org}" is hidden from this connection by FORGE_ORG_ACCESS.`);
     }
     if (ACCESS_RANK[granted] < ACCESS_RANK[needed]) {
-      const scope = org && this.config.orgAccess.has(org) ? `FORGE_ORG_ACCESS for "${org}"` : 'FORGE_ACCESS_LEVEL';
+      const scope = org && this.config.orgAccess.has(org.toLowerCase()) ? `FORGE_ORG_ACCESS for "${org}"` : 'FORGE_ACCESS_LEVEL';
       throw new ToolError(
         `"${op.summary}" needs ${needed} access, but this connection has ${granted} access${org ? ` to "${org}"` : ''}. ` +
           `Do not try another route to the same change. If the user wants it, they can raise ${scope} to ${needed} in the MCP server configuration.`,
@@ -169,7 +178,14 @@ export class Forge {
       if (value === undefined || value === null || value === '') {
         throw new ToolError(`Missing "${name}" for ${op.method} ${op.path}.`);
       }
-      return encodeURIComponent(String(value));
+      const text = String(value);
+      // A "." or ".." segment would be resolved away, turning the request into one on a different
+      // resource, such as a firewall rule deletion into a server deletion.
+      const integer = op.pathParams.find((p) => p.name === name)?.type === 'integer';
+      if (integer ? !/^\d+$/.test(text) : text === '.' || text === '..') {
+        throw new ToolError(`"${name}" must be ${integer ? 'a whole number ID' : 'a name or ID'}, not "${text}".`);
+      }
+      return encodeURIComponent(text);
     });
 
     const query: Record<string, string> = {};

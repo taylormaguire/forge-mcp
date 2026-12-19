@@ -297,7 +297,8 @@ describe('token sources', () => {
     assert.ok(!accepted.isError, accepted.text);
     assert.deepEqual(
       mock.state.requests.slice(before).map((request) => request.authorization),
-      ['Bearer expired-token', 'Bearer test-token'],
+      // The organization list, rejected with the old token and repeated with the new one, then the servers.
+      ['Bearer expired-token', 'Bearer test-token', 'Bearer test-token'],
     );
     await client.close();
   });
@@ -542,6 +543,15 @@ describe('access levels', () => {
     // Smaller deletions stay at read-write, as on Laravel Cloud.
     const described = await call(client, 'describe_api_operation', { operation_id: 'organizations.servers.firewall-rules.destroy' });
     assert.equal(described.json.access, 'read-write');
+    // A rule ID of ".." would resolve the path to the server itself, so the deletion would delete the server.
+    for (const rule of ['..', '.']) {
+      const traversal = await call(client, 'call_api_write', {
+        operation_id: 'organizations.servers.firewall-rules.destroy',
+        path_params: { server: 1, rule },
+      });
+      assert.ok(traversal.isError, rule);
+      assert.match(traversal.text, /must be a whole number ID/);
+    }
     assert.equal(writes(mock.state), before);
     await client.close();
   });
@@ -582,8 +592,14 @@ describe('access levels', () => {
     assert.match(readOnlyOrg.text, /read-only access to "client-x"/);
     assert.match(readOnlyOrg.text, /FORGE_ORG_ACCESS for "client-x"/);
 
-    const hidden = await call(client, 'list_servers', { organization: 'old-co' });
-    assert.match(hidden.text, /hidden from this connection/);
+    const reads = mock.state.requests.length;
+    for (const organization of ['old-co', 'OLD-CO']) {
+      const hidden = await call(client, 'list_servers', { organization });
+      assert.match(hidden.text, /"old-co" is hidden from this connection/, organization);
+    }
+    const unknown = await call(client, 'list_servers', { organization: 'someone-else' });
+    assert.match(unknown.text, /cannot reach an organization called "someone-else"\. It can reach: acme, client-x\./);
+    assert.ok(mock.state.requests.slice(reads).every((r) => r.path === '/orgs'), 'only the organization list is read');
 
     const everySite = await call(client, 'call_api_read', { operation_id: 'sites.index' });
     assert.match(everySite.text, /List sites per organization/);

@@ -226,6 +226,8 @@ Forge MCP masks sensitive data in what it returns: `.env` values other than well
 
 Logs and command output are not masked. If your application logs secrets, an agent reading the log will see them.
 
+**`read-write` access includes `run_command`, which runs any shell command on the server as the site's user.** A command can print `.env`, delete files or drop tables, so masking and the `full` access rule do not limit what it does. Where that matters, use `read-only`, or `FORGE_ORG_ACCESS` to give `read-write` only to organizations you trust the agent with.
+
 To report a security problem in Forge MCP, use [GitHub's private vulnerability reporting](https://github.com/taylormaguire/forge-mcp/security/advisories/new) rather than a public issue. Problems in Forge itself go to Laravel.
 
 ## Configuration

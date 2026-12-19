@@ -66,7 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
     if (separator < 1) {
       throw new ConfigError(`FORGE_ORG_ACCESS entry "${entry.trim()}" is not in the form slug=level.`);
     }
-    const slug = entry.slice(0, separator).trim();
+    const slug = entry.slice(0, separator).trim().toLowerCase();
     orgAccess.set(slug, parseLevel(entry.slice(separator + 1), `FORGE_ORG_ACCESS for "${slug}"`));
   }
 
@@ -91,7 +91,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
 
 export function accessForOrg(config: Config, org: string | undefined): AccessLevel {
   if (org !== undefined) {
-    const override = config.orgAccess.get(org);
+    const override = config.orgAccess.get(org.toLowerCase());
     if (override !== undefined) return override;
   }
   return config.accessLevel;
