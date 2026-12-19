@@ -44,7 +44,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^20.19.43",
     "typescript": "^5.7.0"
   }
 }
