@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/taylormaguire/forge-mcp/security/advisories/new
+    about: Report vulnerabilities privately, not in a public issue.
+  - name: A problem with Laravel Forge itself
+    url: https://laravel.com/forge/docs/support
+    about: Forge MCP is unofficial and not affiliated with Laravel. Problems with Forge, its dashboard or its API go to Laravel's Forge support.

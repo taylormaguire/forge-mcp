@@ -1,0 +1,63 @@
+name: Bug report
+description: Forge MCP did something wrong or failed.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Remove secrets before you post.** Delete API tokens, passwords, private keys, deploy hook URLs and `.env` values from anything you paste. Logs and command output are not masked.
+
+        Forge MCP is unofficial and not affiliated with Laravel. If Forge itself misbehaves the same way in its dashboard, contact Laravel's Forge support instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you asked the agent to do, which tool it called, and what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Tool call and result
+      description: The tool name, its arguments and the result or error, with secrets removed.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Forge MCP version
+      description: The version in package.json, or the commit if you run from source.
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: MCP client and version
+      placeholder: Claude Code 2.4, Cursor 1.9, Amp, ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS, Linux, Windows]
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      placeholder: "22.11.0"
+  - type: dropdown
+    id: access
+    attributes:
+      label: Access level
+      description: FORGE_ACCESS_LEVEL, or the level FORGE_ORG_ACCESS gives the organization involved.
+      options: [read-only, read-write, full]
+    validations:
+      required: true

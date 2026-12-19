@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a tool, skill or change.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What you want your agent to do
+      description: The task in Forge you want to hand to an agent, and how you do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: What happens now
+      description: For example, the agent needs several call_api_read or call_api_write calls, or the Forge API has no operation for it.
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd like
+      description: A new tool, a change to an existing one, or a new skill.
