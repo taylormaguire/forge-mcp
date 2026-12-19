@@ -33,8 +33,9 @@
     "prepare": "npm run build",
     "sync-spec": "node scripts/sync-spec.mjs && node scripts/build-registry.mjs",
     "build-registry": "node scripts/build-registry.mjs",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "tools": "npm run build && node scripts/list-tools.mjs"
+    "test": "npm run build && node --test test/*.test.mjs && node scripts/build-readme.mjs --check",
+    "tools": "npm run build && node scripts/list-tools.mjs",
+    "readme": "npm run build && node scripts/build-readme.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3"

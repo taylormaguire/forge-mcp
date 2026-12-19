@@ -10,7 +10,7 @@ import { ACCESS_RANK, maxAccess, type Config, type GrantLevel } from './config.j
 import { toText } from './format.js';
 import { Forge, ToolError } from './forge.js';
 import { Registry } from './registry.js';
-import { curatedTools } from './tools/curated.js';
+import { curatedTools, generatedTools } from './tools/curated.js';
 import { fallbackTools } from './tools/fallback.js';
 import { loadSkills, skillTool, type Skill } from './tools/skills.js';
 import { checkArgs, type ToolDef } from './tools/types.js';
@@ -26,8 +26,8 @@ export function buildTools(forge: Forge, skills: Skill[]): ToolDef[] {
 
 /** Every tool, including those the configured access level keeps out of reach. */
 export function buildAllTools(forge: Forge, skills: Skill[]): ToolDef[] {
-  const ceiling = maxAccess(forge.config) as GrantLevel;
   const curated = curatedTools(forge.registry);
+  if (forge.config.toolset === 'all') curated.push(...generatedTools(forge.registry));
   const workflows = workflowTools(forge);
 
   // Lets search_api point at the dedicated tool for an operation.
@@ -37,7 +37,7 @@ export function buildAllTools(forge: Forge, skills: Skill[]): ToolDef[] {
     if (operation) curatedByOperation.set(operation, tool.name);
   }
 
-  const all = [...workflows, ...curated, ...fallbackTools(forge, curatedByOperation, ceiling), skillTool(skills)];
+  const all = [...workflows, ...curated, ...fallbackTools(forge, curatedByOperation), skillTool(skills)];
   const names = new Set<string>();
   for (const tool of all) {
     if (names.has(tool.name)) throw new Error(`Two tools are named "${tool.name}".`);
@@ -55,7 +55,7 @@ function instructions(config: Config, skills: Skill[]): string {
     '- Find a site with search_sites. Site tools take site_id; server_id is optional and looked up when left out.',
     '- For troubleshooting start with diagnose_site or get_server_overview, which gather the usual evidence in one call.',
     `- Before a task covered by a skill, read it with get_skill: ${skills.map((skill) => skill.name).join(', ')}.`,
-    '- Dedicated tools cover the common work. For anything else use search_api, then describe_api_operation, then call_api.',
+    '- Dedicated tools cover the common work. For anything else use search_api, then describe_api_operation, then call_api_read for reads or call_api_write for changes.',
     '- The Forge API allows 60 requests a minute. Prefer the one-call tools over many small reads.',
     '',
     'Safety:',

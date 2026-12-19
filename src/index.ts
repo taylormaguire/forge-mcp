@@ -25,6 +25,7 @@ Environment:
   FORGE_ACCESS_LEVEL       read-only | read-write | full   (default: read-write)
   FORGE_ORG_ACCESS         Per-organization levels, e.g. "acme=full,client-x=read-only,old-co=none"
   FORGE_REVEAL_SECRETS     true to let the agent ask for unmasked .env values (default: false)
+  FORGE_TOOLS              curated | all: all adds a tool for every other API operation (default: curated)
 
 Options:
   --version   Print the version

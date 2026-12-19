@@ -294,7 +294,7 @@ async function runSiteCommand(args: Dict, context: ToolContext, command: string)
     commandId = match?.id;
   }
   if (commandId === undefined || commandId === null) {
-    return { submitted: true, note: 'Forge accepted the command, but it has not appeared in the command list yet. List the site\'s commands with call_api (organizations.servers.sites.commands.index) to find it.' };
+    return { submitted: true, note: 'Forge accepted the command, but it has not appeared in the command list yet. List the site\'s commands with call_api_read (organizations.servers.sites.commands.index) to find it.' };
   }
   if (!wait) return { command_id: commandId, note: 'Command submitted. Read the result with get_command_output.' };
 

@@ -15,7 +15,7 @@ Areas without dedicated tools include: SSH keys, monitors, recipes, PHP versions
 `describe_api_operation` returns the path parameters, query parameters and the request body schema with required fields and allowed values. Do not guess field names.
 
 ## 3. Call it
-`call_api`:
+`call_api_read` for GET operations, `call_api_write` for anything that creates, changes or deletes. Only `call_api_write` takes a `body`:
 
 ```json
 {

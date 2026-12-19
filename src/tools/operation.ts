@@ -11,7 +11,7 @@ export interface OperationToolSpec {
   defaultQuery?: Record<string, string>;
   /** The response carries log or file text, so offer a "lines" argument. */
   text?: boolean;
-  /** Body fields left out of the tool; they stay reachable through call_api. */
+  /** Body fields left out of the tool; they stay reachable through call_api_write. */
   omit?: string[];
   /** The operation reaches past Forge and the user's servers; see ToolDef.openWorld. */
   openWorld?: boolean;
@@ -63,7 +63,8 @@ export function queryArgName(name: string): string {
 export interface ArgMap {
   path: Map<string, string>;
   query: Map<string, string>;
-  body: string[];
+  /** Tool argument name to body field name. */
+  body: Map<string, string>;
 }
 
 export function buildInput(
@@ -72,7 +73,7 @@ export function buildInput(
 ): { schema: ToolDef['inputSchema']; map: ArgMap } {
   const properties: Record<string, JsonSchema> = {};
   const required: string[] = [];
-  const map: ArgMap = { path: new Map(), query: new Map(), body: [] };
+  const map: ArgMap = { path: new Map(), query: new Map(), body: new Map() };
   const hasSite = op.pathParams.some((p) => p.name === 'site');
 
   const add = (arg: string, schema: JsonSchema, source: string) => {
@@ -113,11 +114,14 @@ export function buildInput(
   if (bodySchema?.properties) {
     for (const [name, schema] of Object.entries(bodySchema.properties)) {
       if (omit.includes(name)) continue;
-      add(name, schema, 'body');
-      map.body.push(name);
+      // An update can name the current value in its path and the new one in its body, such as a Composer repository.
+      const arg = name in properties ? `new_${name}` : name;
+      add(arg, schema, 'body');
+      map.body.set(arg, name);
     }
     for (const name of bodySchema.required ?? []) {
-      if (!omit.includes(name)) required.push(name);
+      if (omit.includes(name)) continue;
+      required.push([...map.body].find(([, field]) => field === name)?.[0] ?? name);
     }
   }
 
@@ -154,7 +158,7 @@ export function operationTool(registry: Registry, spec: OperationToolSpec): Tool
       const query: Record<string, unknown> = { ...(spec.defaultQuery ?? {}) };
       for (const [arg, name] of map.query) if (args[arg] !== undefined) query[name] = args[arg];
       const body: Record<string, unknown> = {};
-      for (const name of map.body) if (args[name] !== undefined) body[name] = args[name];
+      for (const [arg, name] of map.body) if (args[arg] !== undefined) body[name] = args[arg];
       return forge.execute(op.id, {
         path,
         query,

@@ -47,10 +47,10 @@ describe('tool surface', () => {
     const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-only' });
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name);
-    for (const hidden of ['deploy_site', 'run_command', 'create_server', 'delete_site', 'set_environment_variables']) {
+    for (const hidden of ['deploy_site', 'run_command', 'create_server', 'delete_site', 'set_environment_variables', 'call_api_write']) {
       assert.ok(!names.includes(hidden), `${hidden} should be hidden`);
     }
-    for (const shown of ['get_context', 'diagnose_site', 'list_servers', 'search_api', 'call_api', 'get_skill']) {
+    for (const shown of ['get_context', 'diagnose_site', 'list_servers', 'search_api', 'call_api_read', 'get_skill']) {
       assert.ok(names.includes(shown), `${shown} should be offered`);
     }
     assert.ok(tools.every((tool) => tool.annotations.readOnlyHint === true));
@@ -76,8 +76,14 @@ describe('tool surface', () => {
 
     // Only tools that reach a provider, Git host, certificate authority or arbitrary code are open-world.
     const openWorld = (name) => tools.find((tool) => tool.name === name).annotations.openWorldHint;
-    for (const name of ['delete_server', 'deploy_site', 'run_command', 'create_certificate', 'call_api']) assert.equal(openWorld(name), true, name);
-    for (const name of ['list_servers', 'get_environment', 'create_firewall_rule']) assert.equal(openWorld(name), false, name);
+    for (const name of ['delete_server', 'deploy_site', 'run_command', 'create_certificate', 'call_api_write']) assert.equal(openWorld(name), true, name);
+    for (const name of ['list_servers', 'get_environment', 'create_firewall_rule', 'call_api_read']) assert.equal(openWorld(name), false, name);
+
+    // Splitting the generic tool lets a client allow reads without approving writes.
+    const annotations = (name) => tools.find((tool) => tool.name === name).annotations;
+    assert.equal(annotations('call_api_read').readOnlyHint, true);
+    assert.equal(annotations('call_api_write').readOnlyHint, false);
+    assert.equal(annotations('call_api_write').destructiveHint, true);
     await full.close();
   });
 
@@ -94,6 +100,39 @@ describe('tool surface', () => {
     }
     assert.match(client.getInstructions(), /get_context/);
     await client.close();
+  });
+
+  test('FORGE_TOOLS=all adds a tool for every other operation, under the same access rules', async () => {
+    const full = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_TOOLS: 'all' });
+    const { tools } = await full.listTools();
+    assert.ok(tools.length > 250, `${tools.length} tools`);
+    for (const tool of tools) {
+      assert.match(tool.name, /^[a-z0-9_]{1,64}$/, tool.name);
+      for (const required of tool.inputSchema.required ?? []) {
+        assert.ok(required in tool.inputSchema.properties, `${tool.name} requires unknown "${required}"`);
+      }
+    }
+    const deleteKey = tools.find((tool) => tool.name === 'delete_servers_ssh_keys');
+    assert.equal(deleteKey.annotations.destructiveHint, true);
+    assert.ok('confirm' in deleteKey.inputSchema.properties);
+    // A body field named like a path parameter gets its own argument.
+    const composer = tools.find((tool) => tool.name === 'update_servers_sites_composer_credentials');
+    assert.ok('repository' in composer.inputSchema.properties && 'new_repository' in composer.inputSchema.properties);
+
+    const before = mock.state.requests.length;
+    const unconfirmed = await call(full, 'delete_servers_ssh_keys', { server_id: 1, key_id: 5 });
+    assert.match(unconfirmed.text, /cannot be undone/);
+    assert.ok(mock.state.requests.slice(before).every((r) => r.method === 'GET'));
+    const me = await call(full, 'get_me');
+    assert.equal(me.json.email, 'test@example.com');
+    await full.close();
+
+    const readWrite = await connect(mock, { FORGE_TOOLS: 'all' });
+    const withheld = await call(readWrite, 'delete_servers_ssh_keys', { server_id: 1, key_id: 5, confirm: true });
+    assert.match(withheld.text, /needs full access, and this connection has read-write access/);
+    await readWrite.close();
+
+    await assert.rejects(connect(mock, { FORGE_TOOLS: 'everything' }));
   });
 
   test('skills are served as a tool and as resources', async () => {
@@ -374,8 +413,8 @@ describe('secrets', () => {
     for (const secret of ['c2VjcmV0', 's3cret', 'sk_live', 'hunter2']) assert.ok(!text.includes(secret), secret);
   });
 
-  test('the same masking applies when the file is read through call_api', async () => {
-    const { text } = await call(client, 'call_api', {
+  test('the same masking applies when the file is read through call_api_read', async () => {
+    const { text } = await call(client, 'call_api_read', {
       operation_id: 'organizations.servers.sites.environment.show',
       path_params: { site: 10 },
     });
@@ -397,7 +436,7 @@ describe('secrets', () => {
   });
 
   test('deploy hook URLs and returned passwords are hidden, and a write says so', async () => {
-    const hook = await call(client, 'call_api', {
+    const hook = await call(client, 'call_api_read', {
       operation_id: 'organizations.servers.sites.deployments.deploy-hook.show',
       path_params: { site: 10 },
     });
@@ -434,7 +473,7 @@ describe('secrets', () => {
 
   test('the mask placeholder is never sent back to Forge', async () => {
     const before = mock.state.requests.length;
-    const result = await call(client, 'call_api', {
+    const result = await call(client, 'call_api_write', {
       operation_id: 'organizations.servers.sites.environment.update',
       path_params: { site: 10 },
       body: { environment: 'APP_KEY=[masked]\n' },
@@ -452,15 +491,30 @@ describe('access levels', () => {
 
   const writes = (state) => state.requests.filter((r) => r.method !== 'GET').length;
 
-  test('read-only refuses writes through call_api without contacting Forge', async () => {
+  test('read-only refuses writes through the generic tools without contacting Forge', async () => {
     const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-only', FORGE_ORG: 'acme' });
     const before = writes(mock.state);
-    const result = await call(client, 'call_api', {
+    const deploy = { operation_id: 'organizations.servers.sites.deployments.store', path_params: { server: 1, site: 10 } };
+    const throughRead = await call(client, 'call_api_read', deploy);
+    assert.ok(throughRead.isError);
+    assert.match(throughRead.text, /is a POST\. Call it with call_api_write/);
+    const throughWrite = await call(client, 'call_api_write', deploy);
+    assert.ok(throughWrite.isError);
+    assert.match(throughWrite.text, /call_api_write needs read-write access, and this connection has read-only access/);
+    assert.equal(writes(mock.state), before);
+    await client.close();
+  });
+
+  test('call_api_write takes only writes, and per-organization levels still hold for it', async () => {
+    const client = await connect(mock, { FORGE_ORG_ACCESS: 'client-x=read-only' });
+    const before = writes(mock.state);
+    const wrongTool = await call(client, 'call_api_write', { operation_id: 'organizations.servers.index', path_params: { organization: 'acme' } });
+    assert.match(wrongTool.text, /is a GET\. Call it with call_api_read/);
+    const readOnlyOrg = await call(client, 'call_api_write', {
       operation_id: 'organizations.servers.sites.deployments.store',
-      path_params: { server: 1, site: 10 },
+      path_params: { organization: 'client-x', server: 1, site: 10 },
     });
-    assert.ok(result.isError);
-    assert.match(result.text, /needs read-write access, but this connection has read-only access/);
+    assert.match(readOnlyOrg.text, /read-only access to "client-x"/);
     assert.equal(writes(mock.state), before);
     await client.close();
   });
@@ -468,7 +522,7 @@ describe('access levels', () => {
   test('read-write refuses irreversible operations', async () => {
     const client = await connect(mock, { FORGE_ORG: 'acme' });
     const before = writes(mock.state);
-    const result = await call(client, 'call_api', {
+    const result = await call(client, 'call_api_write', {
       operation_id: 'organizations.servers.sites.destroy',
       path_params: { server: 1, site: 10 },
       confirm: true,
@@ -481,7 +535,7 @@ describe('access levels', () => {
       ['organizations.servers.sites.domains.destroy', { server: 1, site: 10, domainRecord: 3 }],
       ['organizations.servers.php.versions.destroy', { server: 1, phpVersion: 2 }],
     ]) {
-      const refused = await call(client, 'call_api', { operation_id, path_params, confirm: true });
+      const refused = await call(client, 'call_api_write', { operation_id, path_params, confirm: true });
       assert.ok(refused.isError, operation_id);
       assert.match(refused.text, /needs full access/);
     }
@@ -531,7 +585,7 @@ describe('access levels', () => {
     const hidden = await call(client, 'list_servers', { organization: 'old-co' });
     assert.match(hidden.text, /hidden from this connection/);
 
-    const everySite = await call(client, 'call_api', { operation_id: 'sites.index' });
+    const everySite = await call(client, 'call_api_read', { operation_id: 'sites.index' });
     assert.match(everySite.text, /List sites per organization/);
     await client.close();
   });
@@ -539,7 +593,7 @@ describe('access levels', () => {
   test('a write that names no organization is held to the strictest level configured', async () => {
     const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG_ACCESS: 'client-x=read-only' });
     const before = writes(mock.state);
-    const result = await call(client, 'call_api', {
+    const result = await call(client, 'call_api_write', {
       operation_id: 'forge-recipes.runs.store',
       path_params: { forgeRecipe: 1 },
       body: { servers: [1] },
@@ -592,8 +646,8 @@ describe('full API fallback', () => {
     assert.match(destructive.json.confirm, /confirm: true/);
   });
 
-  test('call_api rejects path parameters the operation does not have', async () => {
-    const result = await call(client, 'call_api', { operation_id: 'organizations.servers.show', path_params: { server_id: 1 } });
+  test('call_api_read rejects path parameters the operation does not have', async () => {
+    const result = await call(client, 'call_api_read', { operation_id: 'organizations.servers.show', path_params: { server_id: 1 } });
     assert.ok(result.isError);
     assert.match(result.text, /no path parameter "server_id"/);
   });

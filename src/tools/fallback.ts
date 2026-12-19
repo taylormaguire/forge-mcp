@@ -1,5 +1,4 @@
 // Reach for the whole Forge API: find an operation, read its parameters, call it.
-import { ACCESS_RANK, type GrantLevel } from '../config.js';
 import { ToolError, type Forge } from '../forge.js';
 import { requiredAccess, type Operation } from '../registry.js';
 import { CONFIRM_ARG, LINES_ARG, type ToolDef } from './types.js';
@@ -14,10 +13,11 @@ function summarize(op: Operation): Dict {
     summary: op.summary,
     area: op.tag,
     access: requiredAccess(op),
+    call_with: op.method === 'GET' ? 'call_api_read' : 'call_api_write',
   };
 }
 
-export function fallbackTools(forge: Forge, curatedByOperation: Map<string, string>, grantCeiling: GrantLevel): ToolDef[] {
+export function fallbackTools(forge: Forge, curatedByOperation: Map<string, string>): ToolDef[] {
   const { registry } = forge;
   const tags = registry.tags();
 
@@ -25,7 +25,7 @@ export function fallbackTools(forge: Forge, curatedByOperation: Map<string, stri
     name: 'search_api',
     title: 'Search the Forge API',
     description:
-      `Find Forge API operations that have no dedicated tool, such as SSH keys, monitors, recipes, PHP installs and configuration, redirect rules, security rules, heartbeats, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. Returns operation IDs for describe_api_operation and call_api. Search by keyword, or list an area: ${tags.join(', ')}.`,
+      `Find Forge API operations that have no dedicated tool, such as SSH keys, monitors, recipes, PHP installs and configuration, redirect rules, security rules, heartbeats, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. Returns operation IDs for describe_api_operation, call_api_read and call_api_write. Search by keyword, or list an area: ${tags.join(', ')}.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,64 +87,70 @@ export function fallbackTools(forge: Forge, curatedByOperation: Map<string, stri
         body: op.body ? { content_type: op.body.contentType, schema: op.body.schema } : null,
         returns: op.returns,
         ...(tool ? { dedicated_tool: `${tool} does this with simpler arguments.` } : {}),
-        ...(requiredAccess(op) === 'full' ? { confirm: 'Irreversible. call_api needs confirm: true after the user agrees.' } : {}),
+        ...(requiredAccess(op) === 'full' ? { confirm: 'Irreversible. call_api_write needs confirm: true after the user agrees.' } : {}),
       };
     },
   };
 
-  const callApi: ToolDef = {
-    name: 'call_api',
-    title: 'Call a Forge API operation',
-    description:
-      'Call any Forge API operation by ID. Use a dedicated tool when one exists; use this for everything else. Read the parameters with describe_api_operation first. The same access levels, confirmation rule and secret masking apply as for every other tool.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        operation_id: { type: 'string', description: 'An operation ID from search_api.' },
-        path_params: {
-          type: 'object',
-          description: 'Path parameters by the names in the operation\'s path, for example {"server": 123, "site": 456}. "organization" is optional.',
-          additionalProperties: true,
+  // Reads and writes are separate tools, so a client can allow one without approving every call to the other.
+  const callTool = (kind: 'read' | 'write'): ToolDef => {
+    const name = kind === 'read' ? 'call_api_read' : 'call_api_write';
+    const other = kind === 'read' ? 'call_api_write' : 'call_api_read';
+    return {
+      name,
+      title: kind === 'read' ? 'Read through the Forge API' : 'Change something through the Forge API',
+      description:
+        kind === 'read'
+          ? 'Run any GET operation of the Forge API by ID, for operations with no dedicated tool. Find the ID with search_api and read its parameters with describe_api_operation first. Secret masking applies as for every other tool.'
+          : 'Run any Forge API operation that creates, changes or deletes something (POST, PUT, PATCH or DELETE), for operations with no dedicated tool. Find the ID with search_api and read its parameters with describe_api_operation first. The same access levels, confirmation rule and secret masking apply as for every other tool.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          operation_id: { type: 'string', description: 'An operation ID from search_api.' },
+          path_params: {
+            type: 'object',
+            description: 'Path parameters by the names in the operation\'s path, for example {"server": 123, "site": 456}. "organization" is optional.',
+            additionalProperties: true,
+          },
+          query: {
+            type: 'object',
+            description: 'Query parameters by their API names, for example {"filter[name]": "example.com", "page[size]": 50, "sort": "-created_at", "include": "server"}.',
+            additionalProperties: true,
+          },
+          ...(kind === 'write'
+            ? { body: { type: 'object', description: 'The JSON request body.', additionalProperties: true }, confirm: CONFIRM_ARG }
+            : { lines: LINES_ARG }),
         },
-        query: {
-          type: 'object',
-          description: 'Query parameters by their API names, for example {"filter[name]": "example.com", "page[size]": 50, "sort": "-created_at", "include": "server"}.',
-          additionalProperties: true,
-        },
-        body: { type: 'object', description: 'The JSON request body.', additionalProperties: true },
-        confirm: CONFIRM_ARG,
-        lines: LINES_ARG,
+        required: ['operation_id'],
+        additionalProperties: false,
       },
-      required: ['operation_id'],
-      additionalProperties: false,
-    },
-    access: 'read-only',
-    readOnly: grantCeiling === 'read-only',
-    destructive: ACCESS_RANK[grantCeiling] > ACCESS_RANK['read-only'],
-    // Some operations reach providers, Git hosts or storage, and this tool can run any of them.
-    openWorld: true,
-    handler: async (args) => {
-      const op = registry.find(String(args.operation_id));
-      if (!op) throw new ToolError(`No operation called "${String(args.operation_id)}". Find the right ID with search_api.`);
-      const pathParams = (args.path_params ?? {}) as Dict;
-      const known = new Set(op.pathParams.map((p) => p.name));
-      const stray = Object.keys(pathParams).filter((name) => !known.has(name));
-      if (stray.length > 0) {
-        throw new ToolError(`${op.id} has no path parameter ${stray.map((n) => `"${n}"`).join(', ')}. Its path is ${op.path}.`);
-      }
-      const body = args.body as Dict | undefined;
-      if (op.method === 'GET' && body && Object.keys(body).length > 0) {
-        throw new ToolError(`${op.id} is a GET and takes no body. Use "query" for filters.`);
-      }
-      return forge.execute(op.id, {
-        path: pathParams,
-        query: args.query as Dict | undefined,
-        body,
-        confirm: args.confirm === true,
-        maxLines: typeof args.lines === 'number' ? args.lines : undefined,
-      });
-    },
+      access: kind === 'read' ? 'read-only' : 'read-write',
+      idempotent: kind === 'read',
+      destructive: kind === 'write',
+      // Some writes reach providers, Git hosts or storage, and this tool can run any of them.
+      openWorld: kind === 'write',
+      handler: async (args) => {
+        const op = registry.find(String(args.operation_id));
+        if (!op) throw new ToolError(`No operation called "${String(args.operation_id)}". Find the right ID with search_api.`);
+        if ((op.method === 'GET') !== (kind === 'read')) {
+          throw new ToolError(`${op.id} is a ${op.method}. Call it with ${other}.`);
+        }
+        const pathParams = (args.path_params ?? {}) as Dict;
+        const known = new Set(op.pathParams.map((p) => p.name));
+        const stray = Object.keys(pathParams).filter((param) => !known.has(param));
+        if (stray.length > 0) {
+          throw new ToolError(`${op.id} has no path parameter ${stray.map((n) => `"${n}"`).join(', ')}. Its path is ${op.path}.`);
+        }
+        return forge.execute(op.id, {
+          path: pathParams,
+          query: args.query as Dict | undefined,
+          body: args.body as Dict | undefined,
+          confirm: args.confirm === true,
+          maxLines: typeof args.lines === 'number' ? args.lines : undefined,
+        });
+      },
+    };
   };
 
-  return [searchApi, describeApiOperation, callApi];
+  return [searchApi, describeApiOperation, callTool('read'), callTool('write')];
 }

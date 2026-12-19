@@ -1,5 +1,5 @@
 // The hand-picked Forge operations that get their own tool. Parameters come from the spec;
-// names and descriptions are written for the agent. Everything else is reachable through call_api.
+// names and descriptions are written for the agent. Everything else is reachable through call_api_read and call_api_write, or gets a generated tool with FORGE_TOOLS=all.
 import type { Registry } from '../registry.js';
 import { operationTool, type OperationToolSpec } from './operation.js';
 import type { ToolDef } from './types.js';
@@ -141,7 +141,7 @@ const SPECS: OperationToolSpec[] = [
     name: 'get_nginx_config',
     op: 'organizations.servers.sites.nginx.show',
     title: 'Get site Nginx config',
-    description: 'Read a site\'s Nginx configuration. Sites created since October 2025 keep one config per domain; reach those through call_api.',
+    description: 'Read a site\'s Nginx configuration. Sites created since October 2025 keep one config per domain; read those through call_api_read.',
     text: true,
   },
   {
@@ -358,4 +358,48 @@ const SPECS: OperationToolSpec[] = [
 
 export function curatedTools(registry: Registry): ToolDef[] {
   return SPECS.map((spec) => operationTool(registry, spec));
+}
+
+const VERBS: Record<string, string> = { index: 'list', show: 'get', store: 'create', update: 'update', destroy: 'delete' };
+const METHOD_VERBS: Record<string, string> = { GET: 'get', POST: 'create', PUT: 'update', PATCH: 'update', DELETE: 'delete' };
+
+/** A tool name for an operation: organizations.servers.sites.redirect-rules.destroy becomes delete_servers_sites_redirect_rules. */
+export function generatedToolName(opId: string, method: string): string {
+  const parts = opId.split('.');
+  if (parts[0] === 'organizations') parts.shift();
+  const last = parts.at(-1) as string;
+  const verb = VERBS[last];
+  const words = verb ? [verb, ...parts.slice(0, -1)] : [METHOD_VERBS[method] ?? 'call', ...parts];
+  return words
+    .join('_')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[^A-Za-z0-9_]/g, '_')
+    .toLowerCase();
+}
+
+/**
+ * One tool for each operation that has no dedicated tool, offered when FORGE_TOOLS=all.
+ * Access levels, confirmation and masking work exactly as for the hand-picked tools.
+ */
+export function generatedTools(registry: Registry): ToolDef[] {
+  const curated = new Set(SPECS.map((spec) => spec.op));
+  const tools: ToolDef[] = [];
+  for (const op of registry.operations) {
+    if (curated.has(op.id)) continue;
+    // File uploads are never sent; the upload operation stays visible through search_api.
+    if (op.body && op.body.contentType !== 'application/json') continue;
+    const description = [op.summary.replace(/\.?$/, '.'), op.description && op.description !== op.summary ? op.description : '']
+      .filter(Boolean)
+      .join(' ');
+    tools.push(
+      operationTool(registry, {
+        name: generatedToolName(op.id, op.method),
+        op: op.id,
+        title: op.summary,
+        description: `${description} (Forge API: ${op.method} ${op.path})`,
+        text: op.method === 'GET' && /log|output|script|config/i.test(op.id),
+      }),
+    );
+  }
+  return tools;
 }

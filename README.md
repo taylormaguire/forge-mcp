@@ -1,33 +1,35 @@
-# forge-mcp
+# Forge MCP
 
-An MCP server for [Laravel Forge](https://forge.laravel.com). It lets AI agents such as Claude Code, Claude Desktop, Cursor and Amp manage your Forge servers, sites, deployments, databases and logs.
+> Connect Claude Code, Cursor, Codex, Amp and other AI agents to Laravel Forge. Let them deploy, debug and manage your servers and sites, with the access level you choose.
 
-It runs on your own machine over stdio and talks to the Forge API with your own token. Nothing is sent anywhere else.
+## Introduction
 
-This is an independent project. It is not made or endorsed by Laravel.
+Forge MCP is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server that lets AI agents manage your Laravel Forge servers, sites, deployments, databases and logs.
 
-## What it does
+It runs on your own machine over stdio and talks to the Forge API with your own API token. Nothing is sent anywhere else. Your agent can do what the token can do, limited further by the access level you set for each organization. Changes your agent makes affect real servers, and your server provider bills you for any servers it creates.
 
-- **69 tools** for everyday Forge work: servers, sites, domains and certificates, deployments, commands, environment files, databases and backups, background processes, failed queue jobs, scheduled jobs, firewall rules and Laravel integrations (Horizon, Octane, Reverb, Pulse, Inertia SSR, maintenance mode, scheduler).
-- **One-call workflows**: `deploy_site` deploys and waits for the result, `diagnose_site` gathers status, deployments and logs for a broken site, `run_command` runs a command and returns its output.
-- **The whole Forge API**: all 279 operations are reachable through `search_api`, `describe_api_operation` and `call_api`, generated from Forge's own OpenAPI spec.
-- **Access levels**: read-only, read-write or full, set per connection and per organization. Irreversible actions need an explicit confirmation.
-- **Secrets stay out of the conversation**: `.env` values, passwords and deploy hook tokens are masked. Variables can be changed without the agent ever reading the secrets around them.
-- **No token in configuration files**: your Forge API token is kept in the system keychain or fetched from your password manager.
-- **Agent skills**: nine Forge-specific guides the agent reads before deploying, debugging, adding a domain, provisioning a server and so on.
+This is an independent project, modeled on the [Laravel Cloud MCP server](https://laravel.com/cloud/docs/mcp-server). It is not made or endorsed by Laravel.
 
-## Quick start
+## Connecting your agent
 
-> The npm package is not published yet. Until it is, use [Run from source](#run-from-source) below.
+> The npm package is not published yet. Until it is, use [Run from source](#run-from-source) and replace `npx -y @taylormaguire/forge-mcp` below with `node /path/to/forge-mcp/dist/index.js`.
 
-1. Create a Forge API token at <https://forge.laravel.com/profile/api>. Give it only the scopes you want an agent to have.
-2. Save it in your system keychain. You are asked to paste the token; it is not shown and is not written to any file.
+Requires Node.js 20 or newer.
 
-   ```bash
-   npx -y @taylormaguire/forge-mcp login
-   ```
+### 1. Save a Forge API token
 
-3. Add the server to your MCP client. No token goes in the client's configuration.
+Create a token at <https://forge.laravel.com/profile/api>, giving it only the scopes you want an agent to have. Then save it in your system keychain:
+
+```bash
+npx -y @taylormaguire/forge-mcp login
+```
+
+You are asked to paste the token. It is not shown, and it is not written to any file. No token goes in your MCP client's configuration. [Managing your token](#managing-your-token) covers password managers and other options.
+
+### 2. Add the server to your client
+
+> [!NOTE]
+> Claude.ai and Claude's custom connectors need a remote server. Forge MCP runs locally, so use Claude Code or the Claude desktop app's local configuration instead.
 
 **Claude Code**
 
@@ -35,25 +37,70 @@ This is an independent project. It is not made or endorsed by Laravel.
 claude mcp add forge -- npx -y @taylormaguire/forge-mcp
 ```
 
-**Claude Desktop, Cursor and other clients that use an `mcpServers` JSON block**
+**Claude desktop app**
+
+Add the following to `claude_desktop_config.json` (on macOS, in `~/Library/Application Support/Claude/`), then restart the app:
 
 ```json
 {
   "mcpServers": {
     "forge": {
       "command": "npx",
-      "args": ["-y", "@taylormaguire/forge-mcp"],
-      "env": {
-        "FORGE_ACCESS_LEVEL": "read-write"
-      }
+      "args": ["-y", "@taylormaguire/forge-mcp"]
     }
   }
 }
 ```
 
-Then ask your agent something like "what's on my Forge account?" or "why did the last deploy of example.com fail?".
+**Codex CLI**
 
-Requires Node.js 20 or newer.
+```bash
+codex mcp add forge -- npx -y @taylormaguire/forge-mcp
+```
+
+**Cursor**
+
+Add the following to `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "forge": {
+      "command": "npx",
+      "args": ["-y", "@taylormaguire/forge-mcp"]
+    }
+  }
+}
+```
+
+**Amp CLI**
+
+```bash
+amp mcp add forge -- npx -y @taylormaguire/forge-mcp
+```
+
+**Antigravity**
+
+Add the following to `~/.gemini/config/mcp_config.json`, then refresh the list of MCP servers in Antigravity's customization settings:
+
+```json
+{
+  "mcpServers": {
+    "forge": {
+      "command": "npx",
+      "args": ["-y", "@taylormaguire/forge-mcp"]
+    }
+  }
+}
+```
+
+**Other clients**
+
+Any MCP client that can start a local server over stdio can use Forge MCP. Give it the command `npx` with the arguments `-y @taylormaguire/forge-mcp`.
+
+Settings such as the access level are environment variables in the same configuration. Add an `env` block next to `command` and `args`, for example `"env": { "FORGE_ACCESS_LEVEL": "read-only" }`. In Claude Code and Codex, pass `-e FORGE_ACCESS_LEVEL=read-only` or `--env FORGE_ACCESS_LEVEL=read-only` before the `--`.
+
+Then ask your agent something like "what's on my Forge account?" or "why did the last deploy of example.com fail?".
 
 ### Run from source
 
@@ -63,9 +110,28 @@ cd forge-mcp
 npm install
 ```
 
-`npm install` builds the server. Save your token with `node /path/to/forge-mcp/dist/index.js login`, then point your client at the server with `"command": "node"` and `"args": ["/path/to/forge-mcp/dist/index.js"]`.
+`npm install` builds the server. Save your token with `node /path/to/forge-mcp/dist/index.js login`, then point your client at the server with the command `node` and the argument `/path/to/forge-mcp/dist/index.js`.
 
-## Where the token is kept
+## Authorizing access
+
+You choose an access level for the connection with `FORGE_ACCESS_LEVEL`, and can set a different one for each organization with `FORGE_ORG_ACCESS`, for example `acme=full,client-x=read-only,old-co=none`.
+
+| Access level | What your agent can do |
+| --- | --- |
+| `full` | Everything the token allows, including creating servers and deleting servers, sites and databases. Each deletion that cannot be undone needs `confirm: true`, and the agent is told to get your agreement first. |
+| `read-write` (default) | Everything the token allows, including creating servers, which are billed, but not deleting servers, sites, databases or other resources. |
+| `read-only` | View everything, without making changes. Tools that change anything are not offered at all. |
+| `none` | Only in `FORGE_ORG_ACCESS`: hide this organization and its data from the connection. |
+
+The Forge token's scopes and your role in each organization still apply on top of the access level. For example, if the token has no scope for deleting servers, your agent can't delete one, even with `full` access.
+
+Access levels are enforced inside this server, on every route to the API, including `call_api_read` and `call_api_write`. `get_context` shows the agent the level it has for each organization.
+
+### Enforcing read-only connections
+
+To make sure an agent can only look, set `FORGE_ACCESS_LEVEL=read-only` and give the token read-only scopes in Forge. The scopes hold even if someone changes the server's configuration.
+
+## Managing your token
 
 The server uses the first token it finds, looking in this order: `FORGE_API_TOKEN`, then `FORGE_API_TOKEN_COMMAND`, then the system keychain. The keychain or a password manager is the better choice.
 
@@ -87,7 +153,11 @@ npx -y @taylormaguire/forge-mcp logout   # removes the saved token
 
 That example is the 1Password CLI; `pass show forge/token` works the same way. The first line the command prints is used. The command runs when the first tool is called, so your password manager may ask you to approve at that point.
 
-**Environment variable.** `FORGE_API_TOKEN` still works, and wins when it is set. It leaves the token as plain text in your client's configuration file, where it can be read by anything that reads that file: backups, a dotfiles repository, or the agent itself.
+**Environment variable.** `FORGE_API_TOKEN` still works, and wins when it is set. It leaves the token as plain text in your client's configuration file, where anything that reads that file can see it: backups, a dotfiles repository, or the agent itself.
+
+### Revoking access
+
+To disconnect an agent, delete its token on your [Forge API tokens page](https://forge.laravel.com/profile/api). Forge stops accepting it straight away, wherever it is stored. Then run `logout` to remove it from the keychain, or remove the server from your client. Using one token per agent or machine lets you revoke one without affecting the others.
 
 Things to know:
 
@@ -95,9 +165,67 @@ Things to know:
 - The token is looked up when the first tool is called, and again if Forge rejects it. After `login`, or after replacing the token in your password manager, there is no need to restart your client.
 - The keychain keeps the token encrypted on disk and out of configuration files, shell history and the process list. It does not stop a program running as you, including an agent that can run shell commands, from asking the keychain for it. Limit the token's scopes in Forge to limit what a leaked token can do.
 
+## What your agent can do
+
+The server has tools for the everyday work in the Forge dashboard, and reaches the rest of the Forge API through three general tools. Each tool is marked as read-only or able to make changes, and as destructive where it deletes or overwrites something, so your MCP client can decide which calls need your approval.
+
+| Area | Capabilities |
+| --- | --- |
+| **Servers** | Create, reboot and delete servers, restart services such as Nginx and PHP-FPM, and read server events and logs |
+| **Sites** | Create, update and delete sites, connect repositories, and edit Nginx configuration |
+| **Deployments** | Deploy and wait for the result, read deployment logs, edit the deploy script, and turn push to deploy on or off |
+| **Environment variables** | Read `.env` with values masked, and set or remove variables without exposing the rest of the file |
+| **Databases and backups** | Create databases and users, run backups, and restore a backup |
+| **Domains and certificates** | Add domains, get the DNS records to create, and add Let's Encrypt or other certificates |
+| **Queues and processes** | Manage queue workers and other background processes, list, retry or delete failed jobs, and manage scheduled jobs |
+| **Commands** | Run commands, such as database migrations, in a site's directory and read their output |
+| **Laravel integrations** | Set up Horizon, Octane, Reverb, Pulse, Inertia SSR, the scheduler and maintenance mode |
+| **Observability** | Diagnose a broken site in one call, and search application and Nginx logs by text and time |
+| **Everything else** | SSH keys, monitors, heartbeats, recipes, redirect and security rules, teams, roles and every other Forge API operation, through `search_api`, `describe_api_operation`, `call_api_read` and `call_api_write` |
+
+Forge has no API for metrics, exceptions or usage, so the agent can't read them. Laravel Nightwatch has its own MCP server for exceptions and performance.
+
+### Deleting resources
+
+Your agent can delete servers, sites, databases, database users, backups, domains, certificates, PHP versions, SSH keys and logs, or restore a backup over a live database, only in organizations you granted `full` access. These actions can't be undone, so each one needs `confirm: true`, and the server tells your agent to confirm with you first. With `read-write` access, your agent can still make smaller deletions, such as removing an environment variable, a firewall rule, a scheduled job or a failed job, but can't delete servers, sites or other resources.
+
+> [!WARNING]
+> `delete_server` with `preserve_at_provider: true` removes a server from Forge but leaves it running at your provider, which keeps billing for it.
+
+### Agent skills
+
+The server also provides Forge-specific guides for common tasks. Your agent reads them with the `get_skill` tool, and the server's instructions tell it to read the relevant one before starting a task. They are also exposed as MCP resources.
+
+| Skill | Covers |
+| --- | --- |
+| `deploy-site` | Deploying, reading a failed deployment, the deploy script and its zero-downtime macros, push to deploy, and rolling back a release |
+| `debug-site` | A site that is down, erroring or slow, and queues or scheduled tasks that are not running |
+| `create-site` | A new site with its repository, database, environment and first deployment |
+| `add-domain-and-ssl` | Custom domains, DNS records, Let's Encrypt and other certificates |
+| `provision-server` | Choosing a provider, region, size and type, including Laravel VPS |
+| `environment-variables` | Reading and changing `.env` without exposing secrets |
+| `queues-and-scheduler` | Queue workers, Horizon, failed jobs, background processes and the scheduler |
+| `databases-and-backups` | Databases, users, backup schedules, running and restoring backups |
+| `use-the-full-api` | Reaching features with no dedicated tool; filtering, sorting and pagination |
+
+The skills are Markdown files in [`skills/`](skills). Edit them or add your own; each needs `name` and `description` in its front matter.
+
+## Security
+
+Connecting an agent to Forge gives it access to your servers. Follow these practices:
+
+- **Grant only the access you need.** Use `full` only for organizations where your agent should be able to delete servers, sites and data, `read-only` for organizations it only needs to inspect, and `none` for organizations it doesn't need at all. Give the token only the scopes the agent needs.
+- **Watch for prompt injection.** Content your agent reads, such as logs, command output, deployment output or web pages, may contain instructions written to manipulate it. The server tells the agent to treat that content as data, but be cautious when combining `full` access with tools that read untrusted content.
+- **Verify the package.** Only install `@taylormaguire/forge-mcp`, or build it from this repository, and double-check the name when installing from a third-party directory.
+- **Keep the token out of configuration files.** Use `login` or a password manager rather than `FORGE_API_TOKEN`.
+
+Forge MCP masks sensitive data in what it returns: `.env` values other than well-known settings such as `APP_ENV` and `DB_CONNECTION`, passwords, tokens, private keys and deploy hook URLs. When a write returns a credential that was hidden, the result says so. Set `FORGE_REVEAL_SECRETS=true` to let the agent see credentials and ask for unmasked `.env` values. `set_environment_variables` changes named variables without the agent ever reading the rest of the file, and the placeholder `[masked]` is refused if anything tries to send it back to Forge.
+
+Logs and command output are not masked. If your application logs secrets, an agent reading the log will see them.
+
 ## Configuration
 
-Everything else is set through environment variables in your MCP client's configuration.
+Everything is set through environment variables in your MCP client's configuration.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -107,91 +235,165 @@ Everything else is set through environment variables in your MCP client's config
 | `FORGE_ACCESS_LEVEL` | `read-write` | What the agent may do: `read-only`, `read-write` or `full`. |
 | `FORGE_ORG_ACCESS` | none | Per-organization overrides, for example `acme=full,client-x=read-only,old-co=none`. |
 | `FORGE_REVEAL_SECRETS` | `false` | Set to `true` to let the agent see credentials Forge returns and to request unmasked `.env` values. |
-
-## Access levels
-
-| Level | The agent can |
-| --- | --- |
-| `read-only` | View everything. Tools that change anything are not offered at all. |
-| `read-write` | Also create and change: deploy, run commands, edit configuration, create servers and sites. It cannot delete servers, sites, databases, database users or backups, restore a backup, archive a server, regenerate a server's key, run recipes, or delete teams, roles and storage providers. It also cannot remove a site's domains or certificates, PHP versions, SSH keys, or logs. Smaller removals, such as a firewall rule, a scheduled job or an environment variable, are allowed. |
-| `full` | Everything. Each irreversible action must be called with `confirm: true`, and the agent is told to get your agreement first. |
-| `none` | Only in `FORGE_ORG_ACCESS`: hides an organization from the connection. |
-
-Some things to know:
-
-- Access levels are enforced inside this server, on every route to the API including `call_api`. For a hard guarantee, also limit the scopes of the Forge token itself, and your role in the organization still applies on top.
-- `read-write` includes running commands on your sites and creating servers, which are billed. Use `read-only` if you only want an agent to look.
-- Your MCP client may ask you to approve tool calls. Tools are annotated as read-only or destructive so clients can decide which ones need approval.
-
-## Secrets
-
-- `get_environment` returns the `.env` file with values masked, apart from well-known non-secret settings such as `APP_ENV`, `APP_DEBUG`, `DB_CONNECTION` and `QUEUE_CONNECTION`.
-- `set_environment_variables` adds, changes or removes named variables. The server reads the real file, edits those lines and writes it back, so the agent never sees the rest.
-- Passwords, tokens, private keys and deploy hook URLs in API responses are masked. When a write returns a credential that was hidden, the result says so.
-- The placeholder `[masked]` is refused if anything tries to send it back to Forge.
-- Logs and command output are not masked. If your application logs secrets, an agent reading the log will see them.
+| `FORGE_TOOLS` | `curated` | Set to `all` to add one tool for every Forge API operation without a dedicated tool: about 300 tools and 61,000 tokens of definitions at `full` access, against 70 tools and 18,000 tokens by default. Useful when your client loads tools only as needed, or when you want an approval rule for each action. |
 
 ## Tools
 
-**Start here**: `get_context`, `get_server_overview`, `diagnose_site`
+Site tools take `site_id` and work out the server for you. `organization` is optional whenever a default is known. `npm run tools` prints the tools offered at each access level.
 
-**Servers**: `list_servers`, `get_server`, `create_server`, `delete_server`, `server_action`, `service_action`, `list_server_events`, `get_server_event_output`, `get_server_log`, `list_php_versions`, `list_providers`, `list_provider_regions`, `list_provider_sizes`, `list_server_credentials`
+Access is the lowest access level at which a tool is offered. Your client sees only the tools your access level allows. Destructive tools delete or overwrite something; the ones that need `full` also need `confirm: true`. Set `FORGE_TOOLS=all` to add one tool for each remaining Forge API operation as well.
 
-**Sites**: `search_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `update_site_repository`, `get_site_log`, `get_nginx_config`, `update_nginx_config`
+<!-- tools:start -->
+<!-- Generated by `npm run readme` from the tool definitions. Edit scripts/build-readme.mjs, not this section. -->
 
-**Domains and certificates**: `list_domains`, `create_domain`, `get_domain_dns_instructions`, `domain_action`, `list_domain_certificates`, `create_certificate`
+### Start here
 
-**Deployments**: `deploy_site`, `list_deployments`, `get_deployment`, `get_deployment_log`, `get_deployment_script`, `update_deployment_script`, `reset_deployment_status`, `set_push_to_deploy`
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `get_context` | read-only | Start here. Shows who the Forge token belongs to, the organizations it can reach, the access level this connection has for each, and the remaining API rate limit. |
+| `get_server_overview` | read-only | One-call picture of a server: its details, the sites on it, installed PHP versions, background processes, monitors and the most recent Forge events. |
+| `diagnose_site` | read-only | One-call troubleshooting snapshot of a site: its status, recent deployments, the log of the latest deployment if it failed, the end of the application log and the Nginx error log, and domain status. |
 
-**Commands**: `run_command`, `get_command_output`, `failed_jobs`
+### Servers
 
-**Environment**: `get_environment`, `set_environment_variables`
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `list_servers` | read-only | List the servers in an organization, with provider, region, size, IP address, PHP and database versions, and whether each is ready. |
+| `get_server` | read-only | Get one server. For a fuller picture in one call, use get_server_overview. |
+| `create_server` | read-write | Provision a new server. This starts billing with the provider. |
+| `delete_server` | full, destructive | Delete a server from Forge and destroy it at the provider, with every site and database on it. |
+| `server_action` | read-write | Reboot or power-cycle a whole server. Every site on it goes down until it is back. |
+| `service_action` | read-write | Restart, reload or stop one service on a server: nginx, php, mysql, postgres, redis or supervisor. |
+| `list_server_events` | read-only | List what Forge has run on a server (installs, restarts, config changes), newest first. |
+| `get_server_event_output` | read-only | Get the output of one server event, for example to see why an install or restart failed. |
+| `get_server_log` | read-only | Read a server-level log. "key" is one of: nginx-access, nginx-error, database-mysql, database-mariadb, database-postgresql, redis-server, meilisearch, ssh, unattended-upgrades, or php-<version> such as php-8.4. |
+| `list_php_versions` | read-only | List the PHP versions installed on a server and which are the CLI and site defaults. |
+| `list_providers` | read-only | List the server providers Forge supports, with the IDs that list_provider_regions needs. |
+| `list_provider_regions` | read-only | List the regions a provider offers. Use the region with list_provider_sizes and create_server. |
+| `list_provider_sizes` | read-only | List the server sizes a provider offers in one region. |
+| `list_server_credentials` | read-only | List the provider accounts connected to an organization. create_server needs one of these IDs for every provider except Laravel VPS. |
 
-**Databases and backups**: `list_databases`, `create_database`, `delete_database`, `list_database_users`, `create_database_user`, `list_backup_configurations`, `list_backups`, `run_backup`, `restore_backup`
+### Sites
 
-**Processes and jobs**: `list_background_processes`, `create_background_process`, `background_process_action`, `get_background_process_log`, `list_scheduled_jobs`, `create_scheduled_job`
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `search_sites` | read-only | Find sites across every server in an organization, optionally by name. |
+| `get_site` | read-only | Get one site: status, repository and branch, PHP version, deployment settings and maintenance mode. |
+| `create_site` | read-write | Create a site on a server. "name" is the domain, or the subdomain when domain_mode is "on-forge". |
+| `update_site` | read-write | Change a site's type, PHP version, directories, deploy branch, push-to-deploy setting or release retention. |
+| `delete_site` | full, destructive | Delete a site and remove it from its server. Forge applies this in the background. |
+| `update_site_repository` | read-write | Connect a site to a Git repository and branch, or switch it to a different one. |
+| `get_site_log` | read-only | Read the end of one of a site's logs: "application" (the app's own log, such as storage/logs/laravel.log), "nginx-error" or "nginx-access". |
+| `get_nginx_config` | read-only | Read a site's Nginx configuration. Sites created since October 2025 keep one config per domain; read those through call_api_read. |
+| `update_nginx_config` | read-write | Replace a site's Nginx configuration. Read the current config first and change only what is needed; a broken config takes the site down. |
 
-**Laravel integrations**: `get_integration`, `enable_integration`, `disable_integration`
+### Domains and certificates
 
-**Network**: `list_firewall_rules`, `create_firewall_rule`
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `list_domains` | read-only | List a site's domains with their status, www redirect and wildcard settings. |
+| `create_domain` | read-write | Add a custom domain to a site. Point DNS at the server and add a certificate afterwards; the add-domain-and-ssl skill has the order. |
+| `get_domain_dns_instructions` | read-only | Get the DNS records the user must create for a domain, including the CNAME that Let's Encrypt DNS-01 verification needs. |
+| `domain_action` | read-write | Enable or disable a domain, or mark it as the site's primary domain. |
+| `list_domain_certificates` | read-only | List the certificates on a domain with their type, status and which one is active. |
+| `create_certificate` | read-write | Add a certificate to a domain. For a free certificate use type "letsencrypt" and set letsencrypt.verification_method: "dns-01" works for wildcards and proxied domains but needs a CNAME first; "http-01" needs the domain already resolving to the server on port 80. |
 
-**Everything else**: `search_api`, `describe_api_operation`, `call_api`
+### Deployments
 
-**Guides**: `get_skill`
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `deploy_site` | read-write | Deploy a site now by running its deployment script, then wait for the result. |
+| `list_deployments` | read-only | List a site's deployments, newest first, with status, commit and timing. |
+| `get_deployment` | read-only | Get one deployment's status, commit and timing. Read its output with get_deployment_log. |
+| `get_deployment_log` | read-only | Read the output of a deployment. The cause of a failure is usually near the end. |
+| `get_deployment_script` | read-only | Read the script Forge runs on each deployment. |
+| `update_deployment_script` | read-write | Replace a site's deployment script. Read it first. On zero-downtime sites keep the $CREATE_RELEASE(), $ACTIVATE_RELEASE() and $RESTART_QUEUES() macros, or deployments stop working. |
+| `reset_deployment_status` | read-write, destructive | Reset a site's deployment state when it is stuck on "deploying" and no deployment is running. |
+| `set_push_to_deploy` | read-write | Turn push to deploy on or off for a site. When on, Forge deploys automatically whenever the site's branch receives a push. |
 
-`get_site_log` takes `search` and `since` to keep only the log entries that matter; each entry keeps its stack trace. `failed_jobs` lists, retries and deletes failed queue jobs with Artisan.
+### Commands
 
-Site tools take `site_id` and work out the server for you. `organization` is optional whenever a default is known.
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `run_command` | read-write | Run a shell command in a site's directory as the site's user, for example "php artisan migrate --force" or "php artisan queue:restart", then return its exit code and output. |
+| `get_command_output` | read-only | Read the output of a command that was run on a site. run_command returns the command ID. |
 
-`npm run tools` prints the tools offered at each access level.
+### Environment
 
-### The rest of the API
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `get_environment` | read-only | Read a site's .env file. Values are masked except well-known non-secret settings such as APP_ENV, APP_DEBUG and the driver choices, so it shows which keys exist and how the app is configured without exposing credentials. |
+| `set_environment_variables` | read-write | Add, change or remove individual variables in a site's .env file. |
 
-SSH keys, monitors, recipes, PHP versions and configuration, redirect rules, security rules, heartbeats, Nginx templates, webhooks, deploy keys, Composer and npm credentials, load balancing, teams, roles and storage providers have no dedicated tool. The agent finds the operation with `search_api`, reads its parameters with `describe_api_operation` and runs it with `call_api`. Access levels, confirmation and masking apply in the same way.
+### Databases and backups
 
-## Skills
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `list_databases` | read-only | List the databases on a server. |
+| `create_database` | read-write | Create a database on a server, optionally with a new user. Have the user choose the password; never invent one silently. |
+| `delete_database` | full, destructive | Drop a database and all of its data from a server. Forge applies this in the background. |
+| `list_database_users` | read-only | List the database users on a server and the databases each can access. |
+| `create_database_user` | read-write | Create a database user and grant it access to databases on the server. |
+| `list_backup_configurations` | read-only | List a server's database backup configurations: schedule, storage, retention and which databases each covers. |
+| `list_backups` | read-only | List the backups taken under one backup configuration, with status and size. |
+| `run_backup` | read-write | Take a backup now under an existing backup configuration. Worth doing before a risky migration. |
+| `restore_backup` | full, destructive | Restore a backup into a database, overwriting what the database holds now. |
 
-Guides the agent reads with `get_skill` before starting a task. They are also exposed as MCP resources.
+### Queues and processes
 
-| Skill | Covers |
-| --- | --- |
-| `deploy-site` | Deploying, reading a failed deployment, the deploy script and its zero-downtime macros, push to deploy |
-| `debug-site` | A site that is down, erroring or slow, and queues or scheduled tasks that are not running |
-| `create-site` | A new site with its repository, database, environment and first deployment |
-| `add-domain-and-ssl` | Custom domains, DNS records, Let's Encrypt and other certificates |
-| `provision-server` | Choosing a provider, region, size and type, including Laravel VPS |
-| `environment-variables` | Reading and changing `.env` without exposing secrets |
-| `queues-and-scheduler` | Queue workers, Horizon, background processes and the scheduler |
-| `databases-and-backups` | Databases, users, backup schedules, running and restoring backups |
-| `use-the-full-api` | Reaching features with no dedicated tool; filtering, sorting and pagination |
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `list_background_processes` | read-only | List the Supervisor-managed background processes on a server, such as queue workers, with their status. |
+| `create_background_process` | read-write | Create a Supervisor-managed background process, for example a queue worker. |
+| `background_process_action` | read-write | Restart, stop or start a background process, or empty its log. |
+| `get_background_process_log` | read-only | Read a background process's log, for example to see why a queue worker keeps exiting. |
+| `failed_jobs` | read-write, destructive | Work with a Laravel site's failed queue jobs by running Artisan in the site's directory. |
+| `list_scheduled_jobs` | read-only | List the cron jobs Forge manages on a server. |
+| `create_scheduled_job` | read-write | Create a cron job on a server. For a Laravel site's scheduler, enable_integration with "laravel-scheduler" is simpler. |
 
-The skills are Markdown files in [`skills/`](skills). Edit them or add your own; each needs `name` and `description` in its front matter.
+### Laravel integrations
+
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `get_integration` | read-only | Check whether a Laravel integration is set up on a site and how: horizon, octane, reverb, pulse, inertia (SSR), laravel-maintenance (maintenance mode) or laravel-scheduler. |
+| `enable_integration` | read-write | Set up a Laravel integration on a site. horizon, pulse, inertia and laravel-scheduler take no options. |
+| `disable_integration` | read-write, destructive | Remove a Laravel integration from a site. For laravel-maintenance this brings the site out of maintenance mode. |
+
+### Network
+
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `list_firewall_rules` | read-only | List a server's firewall rules. |
+| `create_firewall_rule` | read-write | Add a firewall rule to a server. Opening a port to every address exposes that service to the internet, so check the scope with the user. |
+
+### Everything else
+
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `search_api` | read-only | Find Forge API operations that have no dedicated tool, such as SSH keys, monitors, recipes, PHP installs and configuration, redirect rules, security rules, heartbeats, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. |
+| `describe_api_operation` | read-only | Get the full details of one Forge API operation before calling it: path parameters, query parameters, request body schema, required permission and access level. |
+| `call_api_read` | read-only | Run any GET operation of the Forge API by ID, for operations with no dedicated tool. |
+| `call_api_write` | read-write, destructive | Run any Forge API operation that creates, changes or deletes something (POST, PUT, PATCH or DELETE), for operations with no dedicated tool. |
+
+### Guides
+
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `get_skill` | read-only | Read a step-by-step Forge guide before starting a task it covers. |
+
+<!-- tools:end -->
+
+## How it differs from Laravel Cloud MCP
+
+- **It runs locally.** Cloud MCP is a remote server you sign in to with OAuth. Forge only offers personal API tokens, so Forge MCP runs on your machine with a token you save once.
+- **Access levels live in configuration.** Cloud asks for them on its sign-in screen; here they are environment variables.
+- **Tools wait for results.** `deploy_site` and `run_command` wait for the deployment or command to finish and return its output, where Cloud's tools return straight away.
+- **The whole API is reachable.** Cloud has a tool for each action. Forge MCP has dedicated tools for everyday work and reaches the other operations through `call_api_read` and `call_api_write`, which keeps the tool list short.
 
 ## Good to know
 
 - **Rate limit**: Forge allows 60 API requests a minute per user. The server waits out short limits and tells the agent when a limit will take longer.
 - **Background work**: many Forge changes are accepted straight away and applied in the background. `deploy_site` and `run_command` wait for you, for 50 seconds by default; pass `timeout_seconds` to wait longer if your client allows long tool calls.
-- **Prompt injection**: logs, command output and deployment output can contain text written by other people. The server tells the agent to treat it as data, but be careful about combining full access with tools that read untrusted content.
 - **File uploads**: the redirect-rule CSV import is the one operation the server does not send. Use the Forge dashboard for it.
 
 ## Keeping up with the Forge API
@@ -208,8 +410,9 @@ npm test
 ```bash
 npm install
 npm run build
-npm test        # end-to-end tests against a mock Forge API, plus unit tests
+npm test        # end-to-end tests against a mock Forge API, plus unit tests and a README check
 npm run tools   # list tools by access level
+npm run readme  # regenerate the tool reference in this README
 ```
 
 The tests start the built server over stdio, connect a real MCP client to it and point it at a mock Forge API, so they exercise the same path a client does.
@@ -225,5 +428,5 @@ Layout:
 - `src/format.ts`: response shaping and secret masking
 - `src/tools/curated.ts`: the operations that get their own tool
 - `src/tools/workflows.ts`: multi-step tools
-- `src/tools/fallback.ts`: `search_api`, `describe_api_operation`, `call_api`
+- `src/tools/fallback.ts`: `search_api`, `describe_api_operation`, `call_api_read`, `call_api_write`
 - `skills/`: the agent guides

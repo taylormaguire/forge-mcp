@@ -18,6 +18,8 @@ export interface Config {
   accessLevel: GrantLevel;
   orgAccess: Map<string, AccessLevel>;
   revealSecrets: boolean;
+  /** From FORGE_TOOLS: "curated" offers the hand-picked tools; "all" adds one tool per remaining API operation. */
+  toolset: 'curated' | 'all';
   pollIntervalMs: number | undefined;
   requestTimeoutMs: number;
   userAgent: string;
@@ -48,6 +50,10 @@ function parseBool(value: string | undefined): boolean {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
+  const toolset = (env.FORGE_TOOLS ?? 'curated').trim().toLowerCase();
+  if (toolset !== 'curated' && toolset !== 'all') {
+    throw new ConfigError(`FORGE_TOOLS has the value "${env.FORGE_TOOLS}". Use curated or all.`);
+  }
   const accessLevel = parseLevel(env.FORGE_ACCESS_LEVEL ?? 'read-write', 'FORGE_ACCESS_LEVEL');
   if (accessLevel === 'none') {
     throw new ConfigError('FORGE_ACCESS_LEVEL cannot be "none". Use FORGE_ORG_ACCESS to hide individual organizations.');
@@ -76,6 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
     accessLevel,
     orgAccess,
     revealSecrets: parseBool(env.FORGE_REVEAL_SECRETS),
+    toolset,
     pollIntervalMs: Number.isFinite(poll) && poll > 0 ? poll : undefined,
     requestTimeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : 30_000,
     userAgent: `forge-mcp/${version}`,

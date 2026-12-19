@@ -8,11 +8,19 @@ import { buildTools } from '../dist/server.js';
 import { loadSkills } from '../dist/tools/skills.js';
 
 const verbose = process.argv.includes('--verbose');
+const toolsFor = (env) => {
+  const config = loadConfig(env, 'dev');
+  return buildTools(new Forge(config, Registry.load(), new ForgeClient(config)), loadSkills());
+};
+const tokens = (tools) => Math.round(JSON.stringify(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))).length / 4);
+
 for (const level of ['read-only', 'read-write', 'full']) {
-  const config = loadConfig({ FORGE_ACCESS_LEVEL: level }, 'dev');
-  const tools = buildTools(new Forge(config, Registry.load(), new ForgeClient(config)), loadSkills());
-  const size = JSON.stringify(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))).length;
-  console.log(`${level}: ${tools.length} tools, about ${Math.round(size / 4)} tokens of definitions`);
+  const all = toolsFor({ FORGE_ACCESS_LEVEL: level, FORGE_TOOLS: 'all' });
+  console.log(`FORGE_TOOLS=all, ${level}: ${all.length} tools, about ${tokens(all)} tokens of definitions`);
+}
+for (const level of ['read-only', 'read-write', 'full']) {
+  const tools = toolsFor({ FORGE_ACCESS_LEVEL: level });
+  console.log(`${level}: ${tools.length} tools, about ${tokens(tools)} tokens of definitions`);
   if (level === 'full') {
     for (const tool of tools) {
       console.log(`  ${tool.name.padEnd(30)} ${tool.access.padEnd(10)} ${verbose ? Object.keys(tool.inputSchema.properties).join(', ') : tool.title}`);
