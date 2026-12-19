@@ -13,6 +13,7 @@ This is an independent project. It is not made or endorsed by Laravel.
 - **The whole Forge API**: all 279 operations are reachable through `search_api`, `describe_api_operation` and `call_api`, generated from Forge's own OpenAPI spec.
 - **Access levels**: read-only, read-write or full, set per connection and per organization. Irreversible actions need an explicit confirmation.
 - **Secrets stay out of the conversation**: `.env` values, passwords and deploy hook tokens are masked. Variables can be changed without the agent ever reading the secrets around them.
+- **No token in configuration files**: your Forge API token is kept in the system keychain or fetched from your password manager.
 - **Agent skills**: nine Forge-specific guides the agent reads before deploying, debugging, adding a domain, provisioning a server and so on.
 
 ## Quick start
@@ -20,12 +21,18 @@ This is an independent project. It is not made or endorsed by Laravel.
 > The npm package is not published yet. Until it is, use [Run from source](#run-from-source) below.
 
 1. Create a Forge API token at <https://forge.laravel.com/profile/api>. Give it only the scopes you want an agent to have.
-2. Add the server to your MCP client.
+2. Save it in your system keychain. You are asked to paste the token; it is not shown and is not written to any file.
+
+   ```bash
+   npx -y @taylormaguire/forge-mcp login
+   ```
+
+3. Add the server to your MCP client. No token goes in the client's configuration.
 
 **Claude Code**
 
 ```bash
-claude mcp add forge --env FORGE_API_TOKEN=your-token -- npx -y @taylormaguire/forge-mcp
+claude mcp add forge -- npx -y @taylormaguire/forge-mcp
 ```
 
 **Claude Desktop, Cursor and other clients that use an `mcpServers` JSON block**
@@ -37,7 +44,6 @@ claude mcp add forge --env FORGE_API_TOKEN=your-token -- npx -y @taylormaguire/f
       "command": "npx",
       "args": ["-y", "@taylormaguire/forge-mcp"],
       "env": {
-        "FORGE_API_TOKEN": "your-token",
         "FORGE_ACCESS_LEVEL": "read-write"
       }
     }
@@ -57,15 +63,46 @@ cd forge-mcp
 npm install
 ```
 
-`npm install` builds the server. Point your client at it with `"command": "node"` and `"args": ["/path/to/forge-mcp/dist/index.js"]`.
+`npm install` builds the server. Save your token with `node /path/to/forge-mcp/dist/index.js login`, then point your client at the server with `"command": "node"` and `"args": ["/path/to/forge-mcp/dist/index.js"]`.
+
+## Where the token is kept
+
+The server uses the first token it finds, looking in this order: `FORGE_API_TOKEN`, then `FORGE_API_TOKEN_COMMAND`, then the system keychain. The keychain or a password manager is the better choice.
+
+**System keychain.** `login` saves the token in the macOS Keychain, or on Linux in the Secret Service keyring (GNOME Keyring, KWallet) through `secret-tool`. Windows is not supported yet; use a password manager there.
+
+```bash
+npx -y @taylormaguire/forge-mcp login    # paste the token at the prompt, or pipe it in
+npx -y @taylormaguire/forge-mcp status   # shows which source is in use, never the token
+npx -y @taylormaguire/forge-mcp logout   # removes the saved token
+```
+
+**Password manager.** Set `FORGE_API_TOKEN_COMMAND` to a command that prints the token, and the token is never stored by this server at all:
+
+```json
+"env": {
+  "FORGE_API_TOKEN_COMMAND": "op read \"op://Private/Forge/credential\""
+}
+```
+
+That example is the 1Password CLI; `pass show forge/token` works the same way. The first line the command prints is used. The command runs when the first tool is called, so your password manager may ask you to approve at that point.
+
+**Environment variable.** `FORGE_API_TOKEN` still works, and wins when it is set. It leaves the token as plain text in your client's configuration file, where it can be read by anything that reads that file: backups, a dotfiles repository, or the agent itself.
+
+Things to know:
+
+- A saved token is filed under the Forge API address it was saved for and is only sent there. A configuration that sets `FORGE_API_URL` to another address does not get it.
+- The token is looked up when the first tool is called, and again if Forge rejects it. After `login`, or after replacing the token in your password manager, there is no need to restart your client.
+- The keychain keeps the token encrypted on disk and out of configuration files, shell history and the process list. It does not stop a program running as you, including an agent that can run shell commands, from asking the keychain for it. Limit the token's scopes in Forge to limit what a leaked token can do.
 
 ## Configuration
 
-Everything is set through environment variables in your MCP client's configuration.
+Everything else is set through environment variables in your MCP client's configuration.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FORGE_API_TOKEN` | required | Your Forge API token. |
+| `FORGE_API_TOKEN` | none | Your Forge API token as plain text. Not needed after `login`. |
+| `FORGE_API_TOKEN_COMMAND` | none | A command that prints the token, such as a password manager CLI. |
 | `FORGE_ORG` | none | Default organization slug. Not needed if the token reaches a single organization. |
 | `FORGE_ACCESS_LEVEL` | `read-write` | What the agent may do: `read-only`, `read-write` or `full`. |
 | `FORGE_ORG_ACCESS` | none | Per-organization overrides, for example `acme=full,client-x=read-only,old-co=none`. |
@@ -178,6 +215,9 @@ The tests start the built server over stdio, connect a real MCP client to it and
 Layout:
 
 - `src/client.ts`: HTTP, rate limiting and error messages
+- `src/token.ts`: finding the API token: environment, command, then keychain
+- `src/secret-store.ts`: the macOS Keychain and Linux Secret Service
+- `src/cli.ts`: the `login`, `logout` and `status` commands
 - `src/forge.ts`: organization and server lookup, access checks, running operations
 - `src/registry.ts`: the operation registry, search and access classification
 - `src/format.ts`: response shaping and secret masking

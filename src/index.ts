@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { COMMANDS, runCli, type Command } from './cli.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createServer } from './server.js';
 
@@ -9,12 +10,21 @@ const { version } = JSON.parse(readFileSync(new URL('../package.json', import.me
 const HELP = `forge-mcp ${version}
 MCP server for Laravel Forge. It speaks MCP over stdio, so it is started by an MCP client rather than by hand.
 
+Commands, run in a terminal:
+  login    Save a Forge API token in the system keychain (macOS Keychain, Linux Secret Service)
+  logout   Remove the saved token
+  status   Show where the server will get its token, without showing the token
+
+Create a token at https://forge.laravel.com/profile/api. The server uses the first of:
+FORGE_API_TOKEN, the output of FORGE_API_TOKEN_COMMAND, the token saved by login.
+
 Environment:
-  FORGE_API_TOKEN       Forge API token (required). Create one at https://forge.laravel.com/profile/api
-  FORGE_ORG             Default organization slug
-  FORGE_ACCESS_LEVEL    read-only | read-write | full   (default: read-write)
-  FORGE_ORG_ACCESS      Per-organization levels, e.g. "acme=full,client-x=read-only,old-co=none"
-  FORGE_REVEAL_SECRETS  true to let the agent ask for unmasked .env values (default: false)
+  FORGE_API_TOKEN          Forge API token, as plain text. Prefer login or FORGE_API_TOKEN_COMMAND
+  FORGE_API_TOKEN_COMMAND  Command that prints the token, e.g. op read "op://Private/Forge/credential"
+  FORGE_ORG                Default organization slug
+  FORGE_ACCESS_LEVEL       read-only | read-write | full   (default: read-write)
+  FORGE_ORG_ACCESS         Per-organization levels, e.g. "acme=full,client-x=read-only,old-co=none"
+  FORGE_REVEAL_SECRETS     true to let the agent ask for unmasked .env values (default: false)
 
 Options:
   --version   Print the version
@@ -31,12 +41,19 @@ if (args.includes('--help') || args.includes('-h')) {
   process.exit(0);
 }
 
+const [command] = args.filter((arg) => !arg.startsWith('-'));
+if (command !== undefined && !(COMMANDS as readonly string[]).includes(command)) {
+  console.error(`forge-mcp: "${command}" is not a command. Run forge-mcp --help to see what is.`);
+  process.exit(2);
+}
+
 try {
   const config = loadConfig(process.env, version);
+  if (command !== undefined) process.exit(await runCli(command as Command, config));
+  // The token is looked up when the first tool is called, not here: a locked keychain or a
+  // password manager may ask the user to approve, which should not happen every time a client starts.
   const server = createServer(config, version);
   await server.connect(new StdioServerTransport());
-  // stdout carries the protocol, so anything for a human goes to stderr.
-  if (!config.token) console.error('forge-mcp: FORGE_API_TOKEN is not set; tools will return a setup error until it is.');
 } catch (error) {
   if (error instanceof ConfigError) {
     console.error(`forge-mcp: ${error.message}`);

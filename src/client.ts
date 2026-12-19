@@ -1,4 +1,5 @@
 import type { Config } from './config.js';
+import { TokenError, TokenProvider, type ResolvedToken, type TokenSource } from './token.js';
 
 export interface RateLimit {
   limit: number | undefined;
@@ -35,16 +36,13 @@ export class ForgeClient {
 
   constructor(
     private readonly config: Config,
+    private readonly tokens: TokenProvider = new TokenProvider(config),
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
   async request(method: string, path: string, options: RequestOptions = {}): Promise<ForgeResponse> {
-    if (!this.config.token) {
-      throw new ForgeApiError(
-        401,
-        'FORGE_API_TOKEN is not set. Create a token at https://forge.laravel.com/profile/api and add it to this MCP server\'s environment.',
-      );
-    }
+    let auth = await this.authorize();
+    let rereadToken = false;
 
     const url = new URL(this.config.apiUrl + path);
     for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
@@ -59,7 +57,7 @@ export class ForgeClient {
         response = await this.fetchImpl(url, {
           method,
           headers: {
-            Authorization: `Bearer ${this.config.token}`,
+            Authorization: `Bearer ${auth.token}`,
             Accept: 'application/json',
             'Content-Type': 'application/json',
             'User-Agent': this.config.userAgent,
@@ -75,6 +73,21 @@ export class ForgeClient {
       }
 
       this.recordRateLimit(response);
+
+      if (response.status === 401) {
+        // The token may have been replaced since it was read: a new `login`, a rotated secret.
+        // Forge turned this request away before acting on it, so sending it again is safe.
+        this.tokens.forget();
+        if (!rereadToken) {
+          rereadToken = true;
+          const current = await this.authorize();
+          if (current.token !== auth.token) {
+            auth = current;
+            attempt -= 1;
+            continue;
+          }
+        }
+      }
 
       if (response.status === 429) {
         const waitMs = this.retryDelay(response);
@@ -98,9 +111,21 @@ export class ForgeClient {
         }
       }
 
-      if (!response.ok) throw this.toError(response.status, data);
+      if (!response.ok) throw this.toError(response.status, data, auth.source);
       return { status: response.status, data };
     }
+  }
+
+  private async authorize(): Promise<ResolvedToken> {
+    let found: ResolvedToken | undefined;
+    try {
+      found = await this.tokens.get();
+    } catch (error) {
+      if (error instanceof TokenError) throw new ForgeApiError(401, error.message);
+      throw error;
+    }
+    if (!found) throw new ForgeApiError(401, this.tokens.missingMessage());
+    return found;
   }
 
   private async waitForBudget(): Promise<void> {
@@ -134,7 +159,7 @@ export class ForgeClient {
     return 5000;
   }
 
-  private toError(status: number, data: unknown): ForgeApiError {
+  private toError(status: number, data: unknown, source: TokenSource): ForgeApiError {
     const body = (typeof data === 'object' && data !== null ? data : {}) as {
       message?: unknown;
       errors?: unknown;
@@ -144,7 +169,7 @@ export class ForgeClient {
       typeof body.errors === 'object' && body.errors !== null ? (body.errors as Record<string, string[]>) : undefined;
 
     const explanations: Record<number, string> = {
-      401: 'Forge rejected the API token. Check that FORGE_API_TOKEN is current and has not expired.',
+      401: this.tokens.rejectedMessage(source),
       403: 'Forge refused this action. The API token or your role in the organization lacks the permission it needs.',
       404: 'Forge could not find that resource. Check the organization slug and the IDs.',
       422: 'Forge rejected the input.',

@@ -9,7 +9,10 @@ export const ACCESS_RANK: Record<AccessLevel, number> = {
 };
 
 export interface Config {
+  /** From FORGE_API_TOKEN. When it is absent the token comes from elsewhere; see token.ts. */
   token: string | undefined;
+  /** From FORGE_API_TOKEN_COMMAND: a shell command that prints the token. */
+  tokenCommand: string | undefined;
   apiUrl: string;
   defaultOrg: string | undefined;
   accessLevel: GrantLevel;
@@ -67,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
 
   return {
     token: env.FORGE_API_TOKEN?.trim() || undefined,
+    tokenCommand: env.FORGE_API_TOKEN_COMMAND?.trim() || undefined,
     apiUrl,
     defaultOrg: env.FORGE_ORG?.trim() || undefined,
     accessLevel,

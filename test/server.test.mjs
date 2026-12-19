@@ -1,5 +1,8 @@
 // End-to-end tests: a real MCP client talks to the built server over stdio, which talks to a mock Forge API.
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -183,11 +186,76 @@ describe('reading', () => {
   });
 
   test('a missing token gives a setup message instead of a crash', async () => {
+    // The keychain is consulted here, but only for the mock's address, which nobody has saved a token for.
     const noToken = await connect(mock, { FORGE_API_TOKEN: '' });
     const result = await call(noToken, 'get_context');
     assert.ok(result.isError);
-    assert.match(result.text, /FORGE_API_TOKEN is not set/);
+    assert.match(result.text, /No Forge API token is set up/);
+    assert.match(result.text, /login/);
+    assert.match(result.text, /Do not ask the user to paste the token into the conversation/);
     await noToken.close();
+  });
+});
+
+describe('token sources', () => {
+  let mock;
+  let dir;
+  let tokenFile;
+  // A command that prints the contents of a file, as a password manager CLI prints a secret.
+  const printFile = () =>
+    [process.execPath, '-e', "process.stdout.write(require('fs').readFileSync(process.argv[1],'utf8'))", tokenFile]
+      .map((part) => JSON.stringify(part))
+      .join(' ');
+
+  before(async () => {
+    mock = await startMockForge();
+    dir = mkdtempSync(join(tmpdir(), 'forge-mcp-test-'));
+    tokenFile = join(dir, 'token');
+  });
+  after(async () => {
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('FORGE_API_TOKEN_COMMAND supplies the token', async () => {
+    writeFileSync(tokenFile, 'test-token\n');
+    const client = await connect(mock, { FORGE_API_TOKEN: '', FORGE_API_TOKEN_COMMAND: printFile() });
+    const result = await call(client, 'get_context');
+    assert.ok(!result.isError, result.text);
+    assert.equal(mock.state.requests.at(-1).authorization, 'Bearer test-token');
+    await client.close();
+  });
+
+  test('a command that fails is reported, without what it printed', async () => {
+    const client = await connect(mock, {
+      FORGE_API_TOKEN: '',
+      FORGE_API_TOKEN_COMMAND: 'echo leaked-token; echo "vault is locked" >&2; exit 3',
+    });
+    const result = await call(client, 'get_context');
+    assert.ok(result.isError);
+    assert.match(result.text, /FORGE_API_TOKEN_COMMAND failed \(exit code 3\): vault is locked/);
+    assert.ok(!result.text.includes('leaked-token'));
+    await client.close();
+  });
+
+  test('a replaced token is picked up after Forge rejects the old one, without a restart', async () => {
+    writeFileSync(tokenFile, 'expired-token');
+    const client = await connect(mock, { FORGE_API_TOKEN: '', FORGE_API_TOKEN_COMMAND: printFile() });
+
+    const rejected = await call(client, 'list_servers', { organization: 'acme' });
+    assert.ok(rejected.isError);
+    assert.match(rejected.text, /Forge rejected the API token from FORGE_API_TOKEN_COMMAND/);
+    assert.ok(!rejected.text.includes('expired-token'));
+
+    writeFileSync(tokenFile, 'test-token');
+    const before = mock.state.requests.length;
+    const accepted = await call(client, 'list_servers', { organization: 'acme' });
+    assert.ok(!accepted.isError, accepted.text);
+    assert.deepEqual(
+      mock.state.requests.slice(before).map((request) => request.authorization),
+      ['Bearer expired-token', 'Bearer test-token'],
+    );
+    await client.close();
   });
 });
 
