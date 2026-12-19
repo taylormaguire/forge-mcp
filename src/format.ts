@@ -42,18 +42,62 @@ export function tailLines(text: string, maxLines: number): { text: string; trunc
   return { text: lines.slice(-maxLines).join('\n'), truncated: true, totalLines: lines.length };
 }
 
+interface EnvSegment {
+  /** The source lines. A quoted value that spans several lines is one segment. */
+  lines: string[];
+  key?: string;
+  prefix?: string;
+  equals?: string;
+  value?: string;
+}
+
+function closesQuote(text: string, quote: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (quote === '"' && text[i] === '\\') i += 1;
+    else if (text[i] === quote) return true;
+  }
+  return false;
+}
+
+/** Splits .env content into assignments and other lines, keeping multi-line quoted values together. */
+function parseEnv(lines: string[]): EnvSegment[] {
+  const segments: EnvSegment[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] as string;
+    const match = ENV_LINE.exec(line);
+    if (!match) {
+      segments.push({ lines: [line] });
+      continue;
+    }
+    const [, prefix, key, equals, value] = match as unknown as [string, string, string, string, string];
+    const segment: EnvSegment = { lines: [line], key, prefix, equals, value };
+    const opening = value.trimStart()[0];
+    if ((opening === '"' || opening === "'") && !closesQuote(value.trimStart().slice(1), opening)) {
+      // The value runs on (a private key, for example) until the quote closes.
+      while (i + 1 < lines.length) {
+        i += 1;
+        segment.lines.push(lines[i] as string);
+        if (closesQuote(lines[i] as string, opening)) break;
+      }
+    }
+    segments.push(segment);
+  }
+  return segments;
+}
+
 /** Masks every value in a .env file except well-known, non-secret configuration keys. */
 export function maskEnv(content: string): string {
-  return content
-    .split('\n')
-    .map((line) => {
-      const match = ENV_LINE.exec(line);
-      if (!match) return line;
-      const [, prefix, key, equals, value] = match as unknown as [string, string, string, string, string];
+  return parseEnv(content.split('\n'))
+    .map((segment) => {
+      if (segment.key === undefined) return segment.lines[0] as string;
+      const { key, prefix, equals } = segment;
+      const value = segment.value ?? '';
       const bare = value.trim();
-      if (bare === '' || bare === '""' || bare === "''" || bare === 'null') return line;
-      const visible = VISIBLE_ENV_KEYS.has(key.toUpperCase()) && !SENSITIVE_KEY.test(key) && !/:\/\/[^/\s]*@/.test(value);
-      return visible ? line : `${prefix}${key}${equals}${MASK}`;
+      const single = segment.lines.length === 1;
+      if (single && (bare === '' || bare === '""' || bare === "''" || bare === 'null')) return segment.lines[0] as string;
+      const visible =
+        single && VISIBLE_ENV_KEYS.has(key.toUpperCase()) && !SENSITIVE_KEY.test(key) && !/:\/\/[^/\s]*@/.test(value);
+      return visible ? (segment.lines[0] as string) : `${prefix}${key}${equals}${MASK}`;
     })
     .join('\n');
 }
@@ -76,27 +120,26 @@ export function applyEnvChanges(
   const updated: string[] = [];
   const removed: string[] = [];
   const trailingNewline = content.endsWith('\n');
-  const lines = (trailingNewline ? content.slice(0, -1) : content).split('\n');
+  const lines = content === '' ? [] : (trailingNewline ? content.slice(0, -1) : content).split('\n');
   const output: string[] = [];
 
-  for (const line of lines) {
-    const match = ENV_LINE.exec(line);
-    if (!match) {
-      output.push(line);
+  for (const segment of parseEnv(lines)) {
+    const { key } = segment;
+    if (key === undefined) {
+      output.push(...segment.lines);
       continue;
     }
-    const [, prefix, key, equals] = match as unknown as [string, string, string, string];
     if (toRemove.has(key)) {
       if (!removed.includes(key)) removed.push(key);
       continue;
     }
     if (pending.has(key)) {
-      output.push(`${prefix}${key}${equals.trim() === '=' ? '=' : equals}${quoteEnvValue(pending.get(key) as string)}`);
+      output.push(`${segment.prefix}${key}=${quoteEnvValue(pending.get(key) as string)}`);
       pending.delete(key);
       updated.push(key);
       continue;
     }
-    output.push(line);
+    output.push(...segment.lines);
   }
 
   if (pending.size > 0) {

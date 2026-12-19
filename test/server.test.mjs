@@ -59,6 +59,9 @@ describe('tool surface', () => {
     const rwNames = (await readWrite.listTools()).tools.map((tool) => tool.name);
     assert.ok(rwNames.includes('deploy_site'));
     assert.ok(!rwNames.includes('delete_server'));
+    const withheld = await call(readWrite, 'delete_server', { server_id: 1, confirm: true });
+    assert.ok(withheld.isError);
+    assert.match(withheld.text, /delete_server needs full access, and this connection has read-write access/);
     await readWrite.close();
 
     const full = await connect(mock, { FORGE_ACCESS_LEVEL: 'full' });
@@ -406,6 +409,21 @@ describe('access levels', () => {
 
     const everySite = await call(client, 'call_api', { operation_id: 'sites.index' });
     assert.match(everySite.text, /List sites per organization/);
+    await client.close();
+  });
+
+  test('a write that names no organization is held to the strictest level configured', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG_ACCESS: 'client-x=read-only' });
+    const before = writes(mock.state);
+    const result = await call(client, 'call_api', {
+      operation_id: 'forge-recipes.runs.store',
+      path_params: { forgeRecipe: 1 },
+      body: { servers: [1] },
+      confirm: true,
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /needs full access, but this connection has read-only access/);
+    assert.equal(writes(mock.state), before);
     await client.close();
   });
 

@@ -21,6 +21,12 @@ const SKILL_URI = 'forge-skill://';
 /** Every tool the configured access level can use, in the order clients list them. */
 export function buildTools(forge: Forge, skills: Skill[]): ToolDef[] {
   const ceiling = maxAccess(forge.config) as GrantLevel;
+  return buildAllTools(forge, skills).filter((tool) => ACCESS_RANK[tool.access] <= ACCESS_RANK[ceiling]);
+}
+
+/** Every tool, including those the configured access level keeps out of reach. */
+export function buildAllTools(forge: Forge, skills: Skill[]): ToolDef[] {
+  const ceiling = maxAccess(forge.config) as GrantLevel;
   const curated = curatedTools(forge.registry);
   const workflows = workflowTools(forge);
 
@@ -37,7 +43,7 @@ export function buildTools(forge: Forge, skills: Skill[]): ToolDef[] {
     if (names.has(tool.name)) throw new Error(`Two tools are named "${tool.name}".`);
     names.add(tool.name);
   }
-  return all.filter((tool) => ACCESS_RANK[tool.access] <= ACCESS_RANK[ceiling]);
+  return all;
 }
 
 function instructions(config: Config, skills: Skill[]): string {
@@ -67,6 +73,7 @@ export function createServer(config: Config, version: string): Server {
   const skills = loadSkills();
   const tools = buildTools(forge, skills);
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  const withheld = new Map(buildAllTools(forge, skills).map((tool) => [tool.name, tool]));
 
   const server = new Server(
     { name: 'forge-mcp', title: 'Laravel Forge', version },
@@ -95,7 +102,11 @@ export function createServer(config: Config, version: string): Server {
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const tool = byName.get(request.params.name);
     if (!tool) {
-      return { isError: true, content: [{ type: 'text', text: `There is no tool called "${request.params.name}".` }] };
+      const hidden = withheld.get(request.params.name);
+      const text = hidden
+        ? `${hidden.name} needs ${hidden.access} access, and this connection has ${maxAccess(config)} access. The user can raise FORGE_ACCESS_LEVEL in the MCP server configuration if they want it.`
+        : `There is no tool called "${request.params.name}".`;
+      return { isError: true, content: [{ type: 'text', text }] };
     }
     const progressToken = request.params._meta?.progressToken;
     let step = 0;

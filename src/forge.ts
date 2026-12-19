@@ -120,8 +120,14 @@ export class Forge {
 
   /** Throws unless the access level configured for the organization allows the operation. */
   assertAllowed(op: Operation, org: string | undefined, confirm: boolean | undefined): void {
-    const granted: AccessLevel = accessForOrg(this.config, org);
+    let granted: AccessLevel = accessForOrg(this.config, org);
     const needed = requiredAccess(op);
+    if (org === undefined && op.method !== 'GET') {
+      // A write that names no organization could land in any of them, so the strictest level applies.
+      for (const level of this.config.orgAccess.values()) {
+        if (level !== 'none' && ACCESS_RANK[level] < ACCESS_RANK[granted]) granted = level;
+      }
+    }
     if (granted === 'none') {
       throw new ToolError(`The organization "${org}" is hidden from this connection by FORGE_ORG_ACCESS.`);
     }

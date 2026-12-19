@@ -169,7 +169,7 @@ npm test
 ```bash
 npm install
 npm run build
-npm test        # 31 end-to-end tests against a mock Forge API
+npm test        # end-to-end tests against a mock Forge API, plus unit tests
 npm run tools   # list tools by access level
 ```
 
