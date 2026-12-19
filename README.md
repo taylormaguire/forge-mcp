@@ -171,7 +171,7 @@ The server has tools for the everyday work in the Forge dashboard, and reaches t
 
 | Area | Capabilities |
 | --- | --- |
-| **Servers** | Create, reboot and delete servers, restart services such as Nginx and PHP-FPM, and read server events and logs |
+| **Servers** | Create, reboot and delete servers, install PHP versions, add SSH keys, restart services such as Nginx and PHP-FPM, and read server events and logs |
 | **Sites** | Create, update and delete sites, connect repositories, and edit Nginx configuration |
 | **Deployments** | Deploy and wait for the result, read deployment logs, edit the deploy script, and turn push to deploy on or off |
 | **Environment variables** | Read `.env` with values masked, and set or remove variables without exposing the rest of the file |
@@ -180,8 +180,8 @@ The server has tools for the everyday work in the Forge dashboard, and reaches t
 | **Queues and processes** | Manage queue workers and other background processes, list, retry or delete failed jobs, and manage scheduled jobs |
 | **Commands** | Run commands, such as database migrations, in a site's directory and read their output |
 | **Laravel integrations** | Set up Horizon, Octane, Reverb, Pulse, Inertia SSR, the scheduler and maintenance mode |
-| **Observability** | Diagnose a broken site in one call, and search application and Nginx logs by text and time |
-| **Everything else** | SSH keys, monitors, heartbeats, recipes, redirect and security rules, teams, roles and every other Forge API operation, through `search_api`, `describe_api_operation`, `call_api_read` and `call_api_write` |
+| **Observability** | Diagnose a broken site in one call, search application and Nginx logs by text and time, set disk, CPU and memory alerts, and create heartbeats that catch missed scheduled tasks |
+| **Everything else** | PHP configuration, recipes, redirect and security rules, teams, roles and every other Forge API operation, through `search_api`, `describe_api_operation`, `call_api_read` and `call_api_write` |
 
 Forge has no API for metrics, exceptions or usage, so the agent can't read them. Laravel Nightwatch has its own MCP server for exceptions and performance.
 
@@ -268,6 +268,9 @@ Access is the lowest access level at which a tool is offered. Your client sees o
 | `get_server_event_output` | read-only | Get the output of one server event, for example to see why an install or restart failed. |
 | `get_server_log` | read-only | Read a server-level log. "key" is one of: nginx-access, nginx-error, database-mysql, database-mariadb, database-postgresql, redis-server, meilisearch, ssh, unattended-upgrades, or php-<version> such as php-8.4. |
 | `list_php_versions` | read-only | List the PHP versions installed on a server and which are the CLI and site defaults. |
+| `install_php_version` | read-write | Install another PHP version on a server, such as php84, so its sites can move to it with update_site. |
+| `list_ssh_keys` | read-only | List the SSH keys Forge has added to a server, with the name and server user of each. |
+| `add_ssh_key` | read-write | Add a public SSH key to a server so its owner can log in, as the forge user unless "user" names another. |
 | `list_providers` | read-only | List the server providers Forge supports, with the IDs that list_provider_regions needs. |
 | `list_provider_regions` | read-only | List the regions a provider offers. Use the region with list_provider_sizes and create_server. |
 | `list_provider_sizes` | read-only | List the server sizes a provider offers in one region. |
@@ -359,6 +362,15 @@ Access is the lowest access level at which a tool is offered. Your client sees o
 | `enable_integration` | read-write | Set up a Laravel integration on a site. horizon, pulse, inertia and laravel-scheduler take no options. |
 | `disable_integration` | read-write, destructive | Remove a Laravel integration from a site. For laravel-maintenance this brings the site out of maintenance mode. |
 
+### Monitoring
+
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `list_monitors` | read-only | List a server's monitors: the CPU load, disk and memory thresholds that email someone when crossed, and whether each is alerting now. |
+| `create_monitor` | read-write | Add a monitor that emails "notify" when a server crosses a threshold, for example type "disk", operator "gte" and threshold 80 to alert when the disk is 80% full. |
+| `list_heartbeats` | read-only | List a site's heartbeats, the URLs scheduled tasks ping on each run so Forge notices a missed run, with their ping URLs. |
+| `create_heartbeat` | read-write | Create a heartbeat: a URL a scheduled task pings on each run, so Forge notices when a run is missed. |
+
 ### Network
 
 | Tool | Access | What it does |
@@ -370,7 +382,7 @@ Access is the lowest access level at which a tool is offered. Your client sees o
 
 | Tool | Access | What it does |
 | --- | --- | --- |
-| `search_api` | read-only | Find Forge API operations that have no dedicated tool, such as SSH keys, monitors, recipes, PHP installs and configuration, redirect rules, security rules, heartbeats, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. |
+| `search_api` | read-only | Find Forge API operations that have no dedicated tool, such as recipes, PHP configuration, redirect rules, security rules, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. |
 | `describe_api_operation` | read-only | Get the full details of one Forge API operation before calling it: path parameters, query parameters, request body schema, required permission and access level. |
 | `call_api_read` | read-only | Run any GET operation of the Forge API by ID, for operations with no dedicated tool. |
 | `call_api_write` | read-write, destructive | Run any Forge API operation that creates, changes or deletes something (POST, PUT, PATCH or DELETE), for operations with no dedicated tool. |

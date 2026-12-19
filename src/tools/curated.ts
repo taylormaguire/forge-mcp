@@ -70,6 +70,26 @@ const SPECS: OperationToolSpec[] = [
     description: 'List the PHP versions installed on a server and which are the CLI and site defaults.',
   },
   {
+    name: 'install_php_version',
+    op: 'organizations.servers.php.versions.store',
+    title: 'Install PHP version',
+    description:
+      'Install another PHP version on a server, such as php84, so its sites can move to it with update_site. Set cli_default or site_default to make it the default for the command line or for new sites. Installing takes a few minutes: follow it with list_php_versions before switching a site.',
+  },
+  {
+    name: 'list_ssh_keys',
+    op: 'organizations.servers.ssh-keys.index',
+    title: 'List SSH keys',
+    description: 'List the SSH keys Forge has added to a server, with the name and server user of each.',
+  },
+  {
+    name: 'add_ssh_key',
+    op: 'organizations.servers.ssh-keys.store',
+    title: 'Add SSH key',
+    description:
+      'Add a public SSH key to a server so its owner can log in, as the forge user unless "user" names another. "key" is the public key, starting with ssh-ed25519, ssh-rsa or ecdsa-; never ask for or send a private key.',
+  },
+  {
     name: 'list_providers',
     op: 'providers.index',
     title: 'List server providers',
@@ -338,6 +358,34 @@ const SPECS: OperationToolSpec[] = [
     op: 'organizations.servers.scheduled-jobs.store',
     title: 'Create scheduled job',
     description: 'Create a cron job on a server. For a Laravel site\'s scheduler, enable_integration with "laravel-scheduler" is simpler.',
+  },
+
+  // Monitoring
+  {
+    name: 'list_monitors',
+    op: 'organizations.servers.monitors.index',
+    title: 'List monitors',
+    description: 'List a server\'s monitors: the CPU load, disk and memory thresholds that email someone when crossed, and whether each is alerting now.',
+  },
+  {
+    name: 'create_monitor',
+    op: 'organizations.servers.monitors.store',
+    title: 'Create monitor',
+    description:
+      'Add a monitor that emails "notify" when a server crosses a threshold, for example type "disk", operator "gte" and threshold 80 to alert when the disk is 80% full. "minutes" is how often Forge checks.',
+  },
+  {
+    name: 'list_heartbeats',
+    op: 'organizations.servers.sites.heartbeats.index',
+    title: 'List heartbeats',
+    description: 'List a site\'s heartbeats, the URLs scheduled tasks ping on each run so Forge notices a missed run, with their ping URLs.',
+  },
+  {
+    name: 'create_heartbeat',
+    op: 'organizations.servers.sites.heartbeats.store',
+    title: 'Create heartbeat',
+    description:
+      'Create a heartbeat: a URL a scheduled task pings on each run, so Forge notices when a run is missed. "frequency" is the expected interval in minutes (1440 daily, 10080 weekly, or -1 with a cron expression in custom_frequency) and "grace_period" is how many minutes late a ping may be. The result has the ping URL; in Laravel\'s scheduler, add ->thenPing(\'<url>\') to the task.',
   },
 
   // Network

@@ -13,7 +13,7 @@ const GROUPS = {
   'Start here': ['get_context', 'get_server_overview', 'diagnose_site'],
   Servers: [
     'list_servers', 'get_server', 'create_server', 'delete_server', 'server_action', 'service_action',
-    'list_server_events', 'get_server_event_output', 'get_server_log', 'list_php_versions',
+    'list_server_events', 'get_server_event_output', 'get_server_log', 'list_php_versions', 'install_php_version', 'list_ssh_keys', 'add_ssh_key',
     'list_providers', 'list_provider_regions', 'list_provider_sizes', 'list_server_credentials',
   ],
   Sites: [
@@ -39,6 +39,7 @@ const GROUPS = {
     'get_background_process_log', 'failed_jobs', 'list_scheduled_jobs', 'create_scheduled_job',
   ],
   'Laravel integrations': ['get_integration', 'enable_integration', 'disable_integration'],
+  Monitoring: ['list_monitors', 'create_monitor', 'list_heartbeats', 'create_heartbeat'],
   Network: ['list_firewall_rules', 'create_firewall_rule'],
   'Everything else': ['search_api', 'describe_api_operation', 'call_api_read', 'call_api_write'],
   Guides: ['get_skill'],

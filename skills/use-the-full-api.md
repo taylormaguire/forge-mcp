@@ -9,7 +9,7 @@ The dedicated tools cover everyday work. Everything else in the Forge API is rea
 ## 1. Find the operation
 `search_api` with keywords (`"redirect rule"`, `"php opcache"`, `"team invite"`) or an `area`. Each result has an `operation_id`, its method and path, and the access level it needs. If a result names a `dedicated_tool`, use that tool instead.
 
-Areas without dedicated tools include: SSH keys, monitors, recipes, PHP versions and configuration (FPM, CLI, pool, OPcache, upload and execution limits), redirect rules, security rules (HTTP basic auth), heartbeats, Nginx templates, deployment webhooks and deploy keys, Composer and npm credentials, load balancing, server networks, teams, roles and permissions, storage providers, and archived servers.
+Areas without dedicated tools include: recipes, PHP configuration (FPM, CLI, pool, OPcache, upload and execution limits) and removing PHP versions, removing SSH keys, monitors and heartbeats, redirect rules, security rules (HTTP basic auth), Nginx templates, deployment webhooks and deploy keys, Composer and npm credentials, load balancing, server networks, teams, roles and permissions, storage providers, and archived servers.
 
 ## 2. Read its parameters
 `describe_api_operation` returns the path parameters, query parameters and the request body schema with required fields and allowed values. Do not guess field names.

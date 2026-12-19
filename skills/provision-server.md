@@ -38,7 +38,7 @@ Provisioning runs in the background. Check `get_server` until `is_ready` is true
 - If Forge returns credentials for the new server, this connection hides them unless the user has set `FORGE_REVEAL_SECRETS=true`, and the tool result says so. Tell the user; they can reset the sudo and database passwords in the Forge dashboard.
 - Add sites with the create-site skill.
 - Set up `create_firewall_rule` only for ports the user asks for. Opening a port to all addresses exposes that service to the internet.
-- Monitors, SSH keys and PHP settings are available through `search_api`.
+- Add SSH keys with `add_ssh_key`, other PHP versions with `install_php_version`, and disk, CPU and memory alerts with `create_monitor`. PHP settings such as OPcache and upload limits are available through `search_api`.
 
 ## Laravel VPS specifics
 - Outbound mail ports 25, 465 and 587 are blocked. Send mail through an HTTP API service, or the user can ask Forge support to unblock them.

@@ -25,7 +25,7 @@ export function fallbackTools(forge: Forge, curatedByOperation: Map<string, stri
     name: 'search_api',
     title: 'Search the Forge API',
     description:
-      `Find Forge API operations that have no dedicated tool, such as SSH keys, monitors, recipes, PHP installs and configuration, redirect rules, security rules, heartbeats, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. Returns operation IDs for describe_api_operation, call_api_read and call_api_write. Search by keyword, or list an area: ${tags.join(', ')}.`,
+      `Find Forge API operations that have no dedicated tool, such as recipes, PHP configuration, redirect rules, security rules, Nginx templates, webhooks, teams, roles, storage providers, Composer and npm credentials and load balancing. Returns operation IDs for describe_api_operation, call_api_read and call_api_write. Search by keyword, or list an area: ${tags.join(', ')}.`,
     inputSchema: {
       type: 'object',
       properties: {

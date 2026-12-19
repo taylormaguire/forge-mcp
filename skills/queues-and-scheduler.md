@@ -32,6 +32,8 @@ Workers load the application once, so they run old code until restarted.
 ## Scheduler
 `enable_integration` with `laravel-scheduler` adds the every-minute job that runs `php artisan schedule:run` for the site. `get_integration` shows whether it exists. For other cron work use `create_scheduled_job` on the server with `command`, `user` and `frequency` (`minutely`, `hourly`, `nightly`, `weekly`, `monthly`, `reboot`, or `custom` with `cron`).
 
+To hear about a scheduled task that stops running, create a heartbeat with `create_heartbeat` and add `->thenPing('<ping url>')` to the task in the scheduler. `list_heartbeats` shows the existing ones.
+
 ## Octane, Reverb, Pulse, Inertia SSR
 `enable_integration` handles each:
 - `octane` with `options: { "port": "8000", "server": "frankenphp" }` (`swoole`, `roadrunner` or `frankenphp`). Do not combine Octane with zero-downtime deployments.
