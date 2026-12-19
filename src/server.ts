@@ -76,7 +76,7 @@ export function createServer(config: Config, version: string): Server {
   const withheld = new Map(buildAllTools(forge, skills).map((tool) => [tool.name, tool]));
 
   const server = new Server(
-    { name: 'forge-mcp', title: 'Laravel Forge', version },
+    { name: 'forge-mcp', title: 'Forge MCP (unofficial)', version },
     { capabilities: { tools: {}, resources: {} }, instructions: instructions(config, skills) },
   );
 

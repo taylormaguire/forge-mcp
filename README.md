@@ -2,13 +2,16 @@
 
 > Connect Claude Code, Cursor, Codex, Amp and other AI agents to Laravel Forge. Let them deploy, debug and manage your servers and sites, with the access level you choose.
 
+> [!IMPORTANT]
+> **Forge MCP is an unofficial, community-built project.** It is not made, endorsed, sponsored or supported by Laravel, and it is not affiliated with Laravel Holdings Inc. in any way. For problems with this server, [open an issue here](https://github.com/taylormaguire/forge-mcp/issues), not with Laravel support.
+
 ## Introduction
 
 Forge MCP is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server that lets AI agents manage your Laravel Forge servers, sites, deployments, databases and logs.
 
 It runs on your own machine over stdio and talks to the Forge API with your own API token. Nothing is sent anywhere else. Your agent can do what the token can do, limited further by the access level you set for each organization. Changes your agent makes affect real servers, and your server provider bills you for any servers it creates.
 
-This is an independent project, modeled on the [Laravel Cloud MCP server](https://laravel.com/cloud/docs/mcp-server). It is not made or endorsed by Laravel.
+Its design follows Laravel's own [Laravel Cloud MCP server](https://laravel.com/cloud/docs/mcp-server), which is official but covers Laravel Cloud, not Forge.
 
 ## Connecting your agent
 
@@ -222,6 +225,8 @@ Connecting an agent to Forge gives it access to your servers. Follow these pract
 Forge MCP masks sensitive data in what it returns: `.env` values other than well-known settings such as `APP_ENV` and `DB_CONNECTION`, passwords, tokens, private keys and deploy hook URLs. When a write returns a credential that was hidden, the result says so. Set `FORGE_REVEAL_SECRETS=true` to let the agent see credentials and ask for unmasked `.env` values. `set_environment_variables` changes named variables without the agent ever reading the rest of the file, and the placeholder `[masked]` is refused if anything tries to send it back to Forge.
 
 Logs and command output are not masked. If your application logs secrets, an agent reading the log will see them.
+
+To report a security problem in Forge MCP, use [GitHub's private vulnerability reporting](https://github.com/taylormaguire/forge-mcp/security/advisories/new) rather than a public issue. Problems in Forge itself go to Laravel.
 
 ## Configuration
 
@@ -442,3 +447,22 @@ Layout:
 - `src/tools/workflows.ts`: multi-step tools
 - `src/tools/fallback.ts`: `search_api`, `describe_api_operation`, `call_api_read`, `call_api_write`
 - `skills/`: the agent guides
+
+## Contributing
+
+Issues and pull requests are welcome. Run `npm test` before opening a pull request; it also fails if the tool reference above needs regenerating with `npm run readme`.
+
+## Credits and trademarks
+
+Forge MCP depends entirely on work by Laravel:
+
+- [Laravel Forge](https://forge.laravel.com) and its API are built and run by Laravel. This server only calls that API on your behalf.
+- Tool parameters are generated from Forge's published [OpenAPI specification](https://forge.laravel.com/api/docs.openapi), which belongs to Laravel.
+- The access levels, tool design and agent skills follow Laravel's [Laravel Cloud MCP server](https://laravel.com/cloud/docs/mcp-server).
+- Horizon, Octane, Reverb, Pulse, Nightwatch and the Laravel framework that these tools manage are Laravel projects.
+
+Laravel, Laravel Forge, Laravel Cloud, Laravel VPS, Laravel Nightwatch and the Laravel logo are trademarks of Laravel Holdings Inc. They are used here only to describe what this software works with, in line with [Laravel's trademark policy](https://laravel.com/legal/trademark), and their use does not imply any endorsement.
+
+## License
+
+Forge MCP is open-source software licensed under the [MIT license](LICENSE). The license covers this project's code only, not Forge, its API or Laravel's trademarks.

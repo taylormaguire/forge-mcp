@@ -1,8 +1,8 @@
 {
   "name": "@taylormaguire/forge-mcp",
   "version": "0.1.0",
-  "description": "MCP server for Laravel Forge. Lets AI agents manage servers, sites, deployments, databases and logs through the Forge API.",
-  "license": "UNLICENSED",
+  "description": "Unofficial MCP server for Laravel Forge, not affiliated with Laravel. Lets AI agents manage servers, sites, deployments, databases and logs through the Forge API.",
+  "license": "MIT",
   "author": "Taylor Maguire",
   "type": "module",
   "bin": {
@@ -11,11 +11,14 @@
   "files": [
     "dist",
     "skills",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"
   },
+  "homepage": "https://github.com/taylormaguire/forge-mcp#readme",
+  "bugs": "https://github.com/taylormaguire/forge-mcp/issues",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/taylormaguire/forge-mcp.git"
