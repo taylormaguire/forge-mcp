@@ -30,22 +30,65 @@ export class ForgeApiError extends Error {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_RATE_LIMIT_WAIT_MS = 20_000;
+export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+async function readResponseText(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel();
+    throw new ForgeApiError(0, `Forge returned a response larger than ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new ForgeApiError(0, `Forge returned a response larger than ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new ForgeApiError(0, `Forge returned a response larger than ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
 
 export class ForgeClient {
   readonly rateLimit: RateLimit = { limit: undefined, remaining: undefined, resetAt: undefined };
+  onTokenInvalidated: (() => void) | undefined;
 
   constructor(
     private readonly config: Config,
     private readonly tokens: TokenProvider = new TokenProvider(config),
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly maxResponseBytes: number = MAX_RESPONSE_BYTES,
   ) {}
 
   async request(method: string, path: string, options: RequestOptions = {}): Promise<ForgeResponse> {
+    if (!path.startsWith('/')) {
+      throw new ForgeApiError(0, `Refused to request non-relative path "${path}".`);
+    }
+    const baseUrl = new URL(this.config.apiUrl);
+    const url = new URL(this.config.apiUrl + path);
+    if (url.origin !== baseUrl.origin) {
+      throw new ForgeApiError(0, 'Refused to send the Forge API token to a different origin.');
+    }
+    for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
+
     let auth = await this.authorize();
     let rereadToken = false;
-
-    const url = new URL(this.config.apiUrl + path);
-    for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
 
     let attempt = 0;
     for (;;) {
@@ -56,6 +99,7 @@ export class ForgeClient {
       try {
         response = await this.fetchImpl(url, {
           method,
+          redirect: 'error',
           headers: {
             Authorization: `Bearer ${auth.token}`,
             Accept: 'application/json',
@@ -78,6 +122,7 @@ export class ForgeClient {
         // The token may have been replaced since it was read: a new `login`, a rotated secret.
         // Forge turned this request away before acting on it, so sending it again is safe.
         this.tokens.forget();
+        this.onTokenInvalidated?.();
         if (!rereadToken) {
           rereadToken = true;
           const current = await this.authorize();
@@ -101,7 +146,7 @@ export class ForgeClient {
         );
       }
 
-      const text = await response.text();
+      const text = await readResponseText(response, this.maxResponseBytes);
       let data: unknown = null;
       if (text !== '') {
         try {

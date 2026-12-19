@@ -1,5 +1,5 @@
 import { ForgeApiError, ForgeClient } from './client.js';
-import { ACCESS_RANK, accessForOrg, hasHiddenOrgs, type AccessLevel, type Config } from './config.js';
+import { ACCESS_RANK, accessForOrg, hasHiddenOrgs, type AccessLevel, type Config, type GrantLevel } from './config.js';
 import { MASK, shapeResponse } from './format.js';
 import { requiredAccess, type Operation, type Registry } from './registry.js';
 
@@ -12,6 +12,8 @@ export interface ExecuteInput {
   confirm?: boolean;
   reveal?: boolean;
   maxLines?: number;
+  /** Internal override for safe wrappers such as set_environment_variables. */
+  requiredAccessOverride?: GrantLevel;
 }
 
 export interface Organization {
@@ -20,6 +22,26 @@ export interface Organization {
 }
 
 export const DEFAULT_MAX_LINES = 200;
+const MAX_SITE_SERVER_CACHE = 1000;
+
+function validatePathParam(param: { name: string; type: string }, value: unknown, op: Operation): string {
+  if (value === undefined || value === null || value === '') {
+    throw new ToolError(`Missing "${param.name}" for ${op.method} ${op.path}.`);
+  }
+  const text = String(value);
+  const integer = param.type === 'integer';
+  if (integer) {
+    if (!/^\d+$/.test(text)) {
+      throw new ToolError(`"${param.name}" must be a whole number ID, not "${text}".`);
+    }
+    return text;
+  }
+  // Reject path traversal segments, backslashes, and ASCII control characters.
+  if (text === '.' || text === '..' || /[\x00-\x1f\x7f\\]/.test(text) || /(^|\/)\.\.?(\/|$)/.test(text)) {
+    throw new ToolError(`"${param.name}" must be a name or ID, not "${text}".`);
+  }
+  return text;
+}
 
 export class Forge {
   // Promises, so calls made at the same time share one lookup. A failed lookup is dropped and tried again.
@@ -30,7 +52,15 @@ export class Forge {
     readonly config: Config,
     readonly registry: Registry,
     readonly client: ForgeClient,
-  ) {}
+  ) {
+    // Drop cached org/site mappings whenever a 401 triggers a token reload.
+    client.onTokenInvalidated = () => this.clearCaches();
+  }
+
+  clearCaches(): void {
+    this.organizations = undefined;
+    this.siteServers.clear();
+  }
 
   /** Lists the organizations the token can reach, minus any hidden with FORGE_ORG_ACCESS. */
   async listOrganizations(): Promise<Organization[]> {
@@ -71,7 +101,6 @@ export class Forge {
       const all = await this.allOrganizations();
       const org = all.find((o) => o.slug === named) ?? all.find((o) => o.slug.toLowerCase() === named.toLowerCase());
       if (!org || accessForOrg(this.config, org.slug) === 'none') {
-        if (org) throw new ToolError(`The organization "${org.slug}" is hidden from this connection by FORGE_ORG_ACCESS.`);
         const visible = (await this.listOrganizations()).map((o) => o.slug);
         throw new ToolError(`This token cannot reach an organization called "${named}". It can reach: ${visible.join(', ') || 'none'}.`);
       }
@@ -90,6 +119,10 @@ export class Forge {
     const cacheKey = `${org}/${siteId}`;
     let server = this.siteServers.get(cacheKey);
     if (!server) {
+      if (this.siteServers.size >= MAX_SITE_SERVER_CACHE) {
+        const oldest = this.siteServers.keys().next().value;
+        if (oldest !== undefined) this.siteServers.delete(oldest);
+      }
       server = this.lookUpServerForSite(org, siteId);
       this.siteServers.set(cacheKey, server);
       server.catch(() => this.siteServers.delete(cacheKey));
@@ -139,23 +172,38 @@ export class Forge {
   }
 
   /** Throws unless the access level configured for the organization allows the operation. */
-  assertAllowed(op: Operation, org: string | undefined, confirm: boolean | undefined): void {
+  assertAllowed(
+    op: Operation,
+    org: string | undefined,
+    confirm: boolean | undefined,
+    body?: Record<string, unknown>,
+    requiredOverride?: GrantLevel,
+  ): void {
     let granted: AccessLevel = accessForOrg(this.config, org);
-    const needed = requiredAccess(op);
+    const needed = requiredOverride ?? requiredAccess(op, body);
     if (org === undefined && op.method !== 'GET') {
+      if (hasHiddenOrgs(this.config)) {
+        throw new ToolError(
+          `"${op.summary}" does not name an organization and is off because FORGE_ORG_ACCESS hides at least one of them.`,
+        );
+      }
       // A write that names no organization could land in any of them, so the strictest level applies.
       for (const level of this.config.orgAccess.values()) {
-        if (level !== 'none' && ACCESS_RANK[level] < ACCESS_RANK[granted]) granted = level;
+        if (ACCESS_RANK[level] < ACCESS_RANK[granted]) granted = level;
       }
     }
     if (granted === 'none') {
-      throw new ToolError(`The organization "${org}" is hidden from this connection by FORGE_ORG_ACCESS.`);
+      throw new ToolError(`This token cannot reach an organization called "${org}".`);
     }
     if (ACCESS_RANK[granted] < ACCESS_RANK[needed]) {
       const scope = org && this.config.orgAccess.has(org.toLowerCase()) ? `FORGE_ORG_ACCESS for "${org}"` : 'FORGE_ACCESS_LEVEL';
+      const envHint =
+        op.id === 'organizations.servers.sites.environment.update'
+          ? ' To change individual .env variables at read-write access, use set_environment_variables.'
+          : '';
       throw new ToolError(
         `"${op.summary}" needs ${needed} access, but this connection has ${granted} access${org ? ` to "${org}"` : ''}. ` +
-          `Do not try another route to the same change. If the user wants it, they can raise ${scope} to ${needed} in the MCP server configuration.`,
+          `Do not try another route to the same change. If the user wants it, they can raise ${scope} to ${needed} in the MCP server configuration.${envHint}`,
       );
     }
     if (needed === 'full' && confirm !== true) {
@@ -163,8 +211,11 @@ export class Forge {
         `"${op.summary}" cannot be undone. Tell the user exactly what will be removed or overwritten, and call again with confirm: true only after they agree.`,
       );
     }
-    if (!org && op.id === 'sites.index' && hasHiddenOrgs(this.config)) {
-      throw new ToolError('Listing sites across all organizations is off because FORGE_ORG_ACCESS hides at least one of them. List sites per organization.');
+    if (!org && (op.id === 'sites.index' || op.id === 'organizations.index') && hasHiddenOrgs(this.config)) {
+      const alt = op.id === 'organizations.index' ? 'Use get_context to list visible organizations.' : 'List sites per organization.';
+      throw new ToolError(
+        `Listing ${op.id === 'organizations.index' ? 'all organizations' : 'sites across all organizations'} is off because FORGE_ORG_ACCESS hides at least one of them. ${alt}`,
+      );
     }
   }
 
@@ -178,25 +229,17 @@ export class Forge {
       org = await this.resolveOrganization(pathValues.organization);
       pathValues.organization = org;
     }
-    this.assertAllowed(op, org, input.confirm);
+    this.assertAllowed(op, org, input.confirm, input.body, input.requiredAccessOverride);
 
     if (org && names.includes('server') && names.includes('site') && pathValues.server === undefined && pathValues.site !== undefined) {
-      pathValues.server = await this.resolveServerForSite(org, Number(pathValues.site));
+      const siteParam = op.pathParams.find((p) => p.name === 'site')!;
+      const validSite = validatePathParam(siteParam, pathValues.site, op);
+      pathValues.server = await this.resolveServerForSite(org, Number(validSite));
     }
 
     const path = op.path.replace(/\{(\w+)\}/g, (_, name: string) => {
-      const value = pathValues[name];
-      if (value === undefined || value === null || value === '') {
-        throw new ToolError(`Missing "${name}" for ${op.method} ${op.path}.`);
-      }
-      const text = String(value);
-      // A "." or ".." segment would be resolved away, turning the request into one on a different
-      // resource, such as a firewall rule deletion into a server deletion.
-      const integer = op.pathParams.find((p) => p.name === name)?.type === 'integer';
-      if (integer ? !/^\d+$/.test(text) : text === '.' || text === '..') {
-        throw new ToolError(`"${name}" must be ${integer ? 'a whole number ID' : 'a name or ID'}, not "${text}".`);
-      }
-      return encodeURIComponent(text);
+      const param = op.pathParams.find((p) => p.name === name) ?? { name, type: 'string' };
+      return encodeURIComponent(validatePathParam(param, pathValues[name], op));
     });
 
     const query: Record<string, string> = {};

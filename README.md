@@ -221,6 +221,8 @@ Connecting an agent to Forge gives it access to your servers. Follow these pract
 - **Watch for prompt injection.** Content your agent reads, such as logs, command output, deployment output or web pages, may contain instructions written to manipulate it. The server tells the agent to treat that content as data, but be cautious when combining `full` access with tools that read untrusted content.
 - **Verify the package.** Only install `@taylormaguire/forge-mcp`, or build it from this repository, and double-check the name when installing from a third-party directory.
 - **Keep the token out of configuration files.** Use `login` or a password manager rather than `FORGE_API_TOKEN`.
+- **Do not trust workspace MCP configs blindly.** `FORGE_API_TOKEN_COMMAND` runs a local shell command and `FORGE_API_URL` chooses the API host; never accept either from an untrusted repository's MCP configuration.
+- **Pin package versions when running via `npx`.** `npx -y @taylormaguire/forge-mcp@<version>` avoids executing unreviewed updates automatically.
 
 Forge MCP masks sensitive data in what it returns: `.env` values other than well-known settings such as `APP_ENV` and `DB_CONNECTION`, passwords, tokens, private keys and deploy hook URLs. When a write returns a credential that was hidden, the result says so. Set `FORGE_REVEAL_SECRETS=true` to let the agent see credentials and ask for unmasked `.env` values. `set_environment_variables` changes named variables without the agent ever reading the rest of the file, and the placeholder `[masked]` is refused if anything tries to send it back to Forge.
 
@@ -277,7 +279,7 @@ Access is the lowest access level at which a tool is offered. Your client sees o
 | `list_php_versions` | read-only | List the PHP versions installed on a server and which are the CLI and site defaults. |
 | `install_php_version` | read-write | Install another PHP version on a server, such as php84, so its sites can move to it with update_site. |
 | `list_ssh_keys` | read-only | List the SSH keys Forge has added to a server, with the name and server user of each. |
-| `add_ssh_key` | read-write | Add a public SSH key to a server so its owner can log in, as the forge user unless "user" names another. |
+| `add_ssh_key` | full, destructive | Add a public SSH key to a server so its owner can log in, as the forge user unless "user" names another. |
 | `list_providers` | read-only | List the server providers Forge supports, with the IDs that list_provider_regions needs. |
 | `list_provider_regions` | read-only | List the regions a provider offers. Use the region with list_provider_sizes and create_server. |
 | `list_provider_sizes` | read-only | List the server sizes a provider offers in one region. |

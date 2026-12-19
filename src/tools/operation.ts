@@ -1,5 +1,5 @@
 // Builds an MCP tool from one Forge API operation, taking its parameters straight from the spec.
-import { requiredAccess, type JsonSchema, type Operation, type Registry } from '../registry.js';
+import { hasConditionalFullAccess, requiredAccess, type JsonSchema, type Operation, type Registry } from '../registry.js';
 import { CONFIRM_ARG, LINES_ARG, ORGANIZATION_ARG, type ToolDef } from './types.js';
 
 export interface OperationToolSpec {
@@ -132,8 +132,9 @@ export function operationTool(registry: Registry, spec: OperationToolSpec): Tool
   const op = registry.get(spec.op);
   const { schema, map } = buildInput(op, spec.omit);
   const access = requiredAccess(op);
+  const conditionalFull = access !== 'full' && hasConditionalFullAccess(op);
 
-  if (access === 'full') {
+  if (access === 'full' || conditionalFull) {
     schema.properties.confirm = CONFIRM_ARG;
   }
   if (spec.text) schema.properties.lines = LINES_ARG;
@@ -141,6 +142,7 @@ export function operationTool(registry: Registry, spec: OperationToolSpec): Tool
   const suffix: string[] = [];
   if (op.method !== 'GET' && op.mode === 'async') suffix.push('Forge applies this in the background.');
   if (access === 'full') suffix.push('Irreversible: needs full access and confirm: true after the user agrees.');
+  if (conditionalFull) suffix.push('Targeting root or clearing logs needs full access and confirm: true after the user agrees.');
 
   return {
     operationId: op.id,

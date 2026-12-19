@@ -102,6 +102,9 @@ function describeReturn(responses) {
 
 const operations = [];
 for (const [path, item] of Object.entries(spec.paths)) {
+  if (!path.startsWith('/') || /[\s\\?#]/.test(path) || /(^|\/)\.\.?(\/|$)/.test(path)) {
+    throw new Error(`Refusing unsafe OpenAPI path "${path}".`);
+  }
   for (const method of METHODS) {
     const op = item[method];
     if (!op) continue;

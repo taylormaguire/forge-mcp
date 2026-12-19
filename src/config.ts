@@ -49,6 +49,30 @@ function parseBool(value: string | undefined): boolean {
   return value !== undefined && ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function parseApiUrl(raw: string | undefined): string {
+  const value = (raw ?? 'https://forge.laravel.com/api').trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ConfigError(`FORGE_API_URL "${value}" is not a valid URL.`);
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new ConfigError('FORGE_API_URL must not contain credentials.');
+  }
+  if (url.search !== '' || url.hash !== '') {
+    throw new ConfigError('FORGE_API_URL must not contain a query string or fragment.');
+  }
+  const isHttps = url.protocol === 'https:';
+  const isLocalHttp = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+  if (!isHttps && !isLocalHttp) {
+    throw new ConfigError(`FORGE_API_URL must use https:// (got "${value}").`);
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
   const toolset = (env.FORGE_TOOLS ?? 'curated').trim().toLowerCase();
   if (toolset !== 'curated' && toolset !== 'all') {
@@ -63,14 +87,14 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
   for (const entry of (env.FORGE_ORG_ACCESS ?? '').split(',')) {
     if (entry.trim() === '') continue;
     const separator = entry.indexOf('=');
-    if (separator < 1) {
+    const slug = separator > 0 ? entry.slice(0, separator).trim().toLowerCase() : '';
+    if (separator < 1 || slug === '') {
       throw new ConfigError(`FORGE_ORG_ACCESS entry "${entry.trim()}" is not in the form slug=level.`);
     }
-    const slug = entry.slice(0, separator).trim().toLowerCase();
     orgAccess.set(slug, parseLevel(entry.slice(separator + 1), `FORGE_ORG_ACCESS for "${slug}"`));
   }
 
-  const apiUrl = (env.FORGE_API_URL ?? 'https://forge.laravel.com/api').replace(/\/+$/, '');
+  const apiUrl = parseApiUrl(env.FORGE_API_URL);
   const poll = Number(env.FORGE_POLL_INTERVAL_MS);
   const timeout = Number(env.FORGE_REQUEST_TIMEOUT_MS);
 

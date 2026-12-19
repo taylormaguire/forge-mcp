@@ -27,12 +27,17 @@ export function tokenProblem(value: string): string | undefined {
   return undefined;
 }
 
+function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@+,-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 /** The command that runs `login` for however this copy of the server was started. */
 export function loginCommand(): string {
   const script = process.argv[1] ?? '';
   if (script === '' || /[\\/](_npx|node_modules)[\\/]/.test(script)) return `npx -y ${PACKAGE} login`;
   const path = resolve(script);
-  return `node ${/\s/.test(path) ? JSON.stringify(path) : path} login`;
+  return `node ${shellQuote(path)} login`;
 }
 
 export class TokenProvider {

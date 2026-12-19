@@ -35,6 +35,12 @@ describe('maskEnv', () => {
   test('a visible key holding a URL with credentials is masked', () => {
     assert.equal(maskEnv('APP_URL=https://user:pass@example.com'), 'APP_URL=[masked]');
   });
+
+  test('multi-line single-quoted values with embedded quotes and CRLF do not leak lines', () => {
+    const masked = maskEnv("SINGLE='it''s\r\nSECRET_LINE_UNMASKED'\r\nAPP_ENV=production\r\n");
+    assert.ok(!masked.includes('SECRET_LINE_UNMASKED'));
+    assert.equal(masked, 'SINGLE=[masked]\nAPP_ENV=production\n');
+  });
 });
 
 describe('applyEnvChanges', () => {
@@ -66,6 +72,13 @@ describe('applyEnvChanges', () => {
     assert.equal(applyEnvChanges('export A=1', { A: '2' }, []).content, 'export A=2');
     assert.equal(applyEnvChanges('', { A: '1' }, []).content, 'A=1\n');
   });
+
+  test('backticks are safely quoted for bash auto-sourcing and duplicate keys are deduplicated', () => {
+    const dup = applyEnvChanges('API_KEY=old1\nAPI_KEY=old2\n', { API_KEY: 'new`id`', BOTH: "a'b`id`" }, []);
+    assert.equal(dup.content, "API_KEY='new`id`'\n\nBOTH=\"a'b\\`id\\`\"\n");
+    assert.deepEqual(dup.updated, ['API_KEY']);
+    assert.deepEqual(dup.added, ['BOTH']);
+  });
 });
 
 describe('shapeResponse', () => {
@@ -82,24 +95,50 @@ describe('shapeResponse', () => {
     assert.deepEqual(shaped, { items: [{ id: '7', type: 'sites', name: 'a.test', relationships: { server: '2' } }], next_cursor: null });
   });
 
-  test('long text is cut to its last lines with a note', () => {
+  test('long text is cut to its last lines with a note and non-positive limits clamp safely', () => {
     const shaped = shapeResponse({ data: { id: '1', type: 'serverLogs', attributes: { content: '1\n2\n3\n4\n5\n' } } }, options);
     assert.equal(shaped.content, '3\n4\n5');
     assert.match(shaped.note, /last 3 of 5 lines/);
+    assert.match(shaped.note, /untrusted server output/);
     assert.deepEqual(tailLines('a\nb', 5), { text: 'a\nb', truncated: false, totalLines: 2 });
+    assert.deepEqual(tailLines('1\n2\n3\n4\n5', 0), { text: '5', truncated: true, totalLines: 5 });
+    assert.deepEqual(tailLines('1\n2\n3\n4\n5', -2), { text: '5', truncated: true, totalLines: 5 });
   });
 
-  test('nested credentials are masked and counted', () => {
+  test('nested credentials, included non-resources, webhooks, and key fields are masked', () => {
     const masked = { count: 0 };
     const shaped = shapeResponse(
-      { data: { id: '1', type: 'x', attributes: { credentials: [{ username: 'u', password: 'p' }], api_token: 't', credential_id: 4, private_key: null } } },
+      {
+        data: {
+          id: '1',
+          type: 'deploymentWebhooks',
+          attributes: {
+            url: 'https://hooks.slack.com/services/T1/B2/SECRET',
+            credentials: [{ username: 'u', password: 'p' }],
+            api_token: 't',
+            access_key: 'AKIAEXAMPLE',
+            encryption_key: 'enc123',
+            signing_key: 'sig123',
+            dsn: 'mysql://forge:hunter2@127.0.0.1/app',
+            credential_id: 4,
+            private_key: null,
+          },
+        },
+        included: [{ password: 'supersecret', api_token: 'tok' }],
+      },
       { ...options, masked },
     );
+    assert.equal(shaped.url, '[masked]');
     assert.deepEqual(shaped.credentials, [{ username: 'u', password: '[masked]' }]);
     assert.equal(shaped.api_token, '[masked]');
+    assert.equal(shaped.access_key, '[masked]');
+    assert.equal(shaped.encryption_key, '[masked]');
+    assert.equal(shaped.signing_key, '[masked]');
+    assert.equal(shaped.dsn, '[masked]');
     assert.equal(shaped.credential_id, 4);
     assert.equal(shaped.private_key, null);
-    assert.equal(masked.count, 2);
+    assert.deepEqual(shaped.included, [{ password: '[masked]', api_token: '[masked]' }]);
+    assert.equal(masked.count, 9);
   });
 
   test('an empty body becomes a plain acknowledgement', () => {

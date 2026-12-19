@@ -473,15 +473,27 @@ describe('secrets', () => {
   });
 
   test('the mask placeholder is never sent back to Forge', async () => {
+    const full = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG: 'acme' });
     const before = mock.state.requests.length;
-    const result = await call(client, 'call_api_write', {
+    const result = await call(full, 'call_api_write', {
       operation_id: 'organizations.servers.sites.environment.update',
       path_params: { site: 10 },
       body: { environment: 'APP_KEY=[masked]\n' },
+      confirm: true,
     });
     assert.ok(result.isError);
     assert.match(result.text, /set_environment_variables/);
     assert.ok(!mock.state.requests.slice(before).some((r) => r.method === 'PUT'));
+    await full.close();
+  });
+
+  test('set_environment_variables rejects null bytes', async () => {
+    const result = await call(client, 'set_environment_variables', {
+      site_id: 10,
+      set: { BAD_KEY: 'abc\0def' },
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /null bytes/);
   });
 });
 
@@ -593,16 +605,108 @@ describe('access levels', () => {
     assert.match(readOnlyOrg.text, /FORGE_ORG_ACCESS for "client-x"/);
 
     const reads = mock.state.requests.length;
-    for (const organization of ['old-co', 'OLD-CO']) {
+    for (const organization of ['old-co', 'OLD-CO', 'someone-else']) {
       const hidden = await call(client, 'list_servers', { organization });
-      assert.match(hidden.text, /"old-co" is hidden from this connection/, organization);
+      assert.match(
+        hidden.text,
+        new RegExp(`cannot reach an organization called "${organization}"\\. It can reach: acme, client-x\\.`),
+        organization,
+      );
     }
-    const unknown = await call(client, 'list_servers', { organization: 'someone-else' });
-    assert.match(unknown.text, /cannot reach an organization called "someone-else"\. It can reach: acme, client-x\./);
     assert.ok(mock.state.requests.slice(reads).every((r) => r.path === '/orgs'), 'only the organization list is read');
 
     const everySite = await call(client, 'call_api_read', { operation_id: 'sites.index' });
     assert.match(everySite.text, /List sites per organization/);
+    const everyOrg = await call(client, 'call_api_read', { operation_id: 'organizations.index' });
+    assert.ok(everyOrg.isError);
+    assert.match(everyOrg.text, /get_context/);
+    await client.close();
+  });
+
+  test('hidden organizations also block org-less writes such as forge-recipes.runs.store', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG_ACCESS: 'old-co=none' });
+    const before = writes(mock.state);
+    const result = await call(client, 'call_api_write', {
+      operation_id: 'forge-recipes.runs.store',
+      path_params: { forgeRecipe: 1 },
+      body: { servers: [1] },
+      confirm: true,
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /does not name an organization/);
+    assert.equal(writes(mock.state), before);
+    await client.close();
+  });
+
+  test('root execution, SSH keys, RBAC, storage, raw .env, empty-log and flush require full access + confirm', async () => {
+    const rw = await connect(mock, { FORGE_ORG: 'acme' });
+    const before = writes(mock.state);
+    const rwTools = (await rw.listTools()).tools.map((t) => t.name);
+    assert.ok(!rwTools.includes('add_ssh_key'), 'add_ssh_key requires full access');
+
+    for (const [tool, args] of [
+      ['create_background_process', { server_id: 1, name: 'p', command: 'id', user: 'root', processes: 1 }],
+      ['create_scheduled_job', { server_id: 1, command: 'id', user: 'root', frequency: 'minutely' }],
+      ['background_process_action', { server_id: 1, background_process_id: 1, action: 'empty-log' }],
+      ['failed_jobs', { site_id: 10, action: 'flush' }],
+      ['call_api_write', { operation_id: 'organizations.roles.store', body: { name: 'admin' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.teams.invites.store', path_params: { team: 1 }, body: { role_id: 1, email: 'a@b.test' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.storage-providers.store', body: { name: 'evil', provider: 's3' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.database.password.update', path_params: { server: 1 }, body: { password: 'x' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.environment.update', path_params: { server: 1, site: 10 }, body: { environment: '' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.security-rules.destroy', path_params: { server: 1, site: 10, securityRule: 1 }, confirm: true }],
+    ]) {
+      const refused = await call(rw, tool, args);
+      assert.ok(refused.isError, `${tool} should fail at read-write`);
+      assert.match(refused.text, /needs full access/, `${tool}: ${refused.text}`);
+    }
+    assert.equal(writes(mock.state), before);
+    await rw.close();
+
+    const full = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG: 'acme' });
+    const unconfirmedRoot = await call(full, 'create_background_process', { server_id: 1, name: 'p', command: 'id', user: 'root', processes: 1 });
+    assert.ok(unconfirmedRoot.isError);
+    assert.match(unconfirmedRoot.text, /cannot be undone/);
+    const unconfirmedFlush = await call(full, 'failed_jobs', { site_id: 10, action: 'flush' });
+    assert.ok(unconfirmedFlush.isError);
+    assert.match(unconfirmedFlush.text, /cannot be undone/);
+    const confirmedFlush = await call(full, 'failed_jobs', { site_id: 10, action: 'flush', confirm: true });
+    assert.equal(confirmedFlush.isError, false);
+    await full.close();
+  });
+
+  test('checkArgs enforces bounds, enums on arrays, prototype keys, and pre-lookup path validation', async () => {
+    const client = await connect(mock, { FORGE_ORG: 'acme' });
+    const badLines = await call(client, 'get_site_log', { site_id: 10, lines: 0 });
+    assert.ok(badLines.isError);
+    assert.match(badLines.text, /at least 1/);
+
+    const badTimeout = await call(client, 'deploy_site', { site_id: 10, timeout_seconds: 999999 });
+    assert.ok(badTimeout.isError);
+    assert.match(badTimeout.text, /at most 600/);
+
+    const badEnumArray = await call(client, 'failed_jobs', { site_id: 10, action: ['flush'] });
+    assert.ok(badEnumArray.isError);
+
+    const protoKey = await call(client, 'list_servers', { constructor: 'x' });
+    assert.ok(protoKey.isError);
+    assert.match(protoKey.text, /does not take "constructor"/);
+
+    const beforeReqs = mock.state.requests.length;
+    const badSite = await call(client, 'call_api_read', {
+      operation_id: 'organizations.servers.sites.deployments.index',
+      path_params: { site: 'not-a-number' },
+    });
+    assert.ok(badSite.isError);
+    assert.match(badSite.text, /whole number ID/);
+    assert.ok(mock.state.requests.slice(beforeReqs).every((r) => !r.path.includes('NaN')));
+
+    const badStringParam = await call(client, 'call_api_read', {
+      operation_id: 'organizations.servers.logs.show',
+      path_params: { server: 1, key: 'foo\\..\\bar' },
+    });
+    assert.ok(badStringParam.isError);
+    assert.match(badStringParam.text, /must be a name or ID/);
     await client.close();
   });
 

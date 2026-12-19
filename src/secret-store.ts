@@ -2,6 +2,7 @@
 // system ships with: the macOS Keychain through `security`, the Linux Secret Service through
 // `secret-tool`. No native module is involved, so nothing is compiled or downloaded for it.
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 
 export class SecretStoreError extends Error {}
 
@@ -35,11 +36,27 @@ export const SERVICE = 'forge-mcp';
 const LABEL = 'Forge API token (forge-mcp)';
 // A locked keychain or a password manager may be waiting for the user to approve.
 const PROMPT_TIMEOUT_MS = 60_000;
+const MAX_PROCESS_OUTPUT_BYTES = 64 * 1024;
+
+function terminateChild(child: ReturnType<typeof spawn>, detached: boolean): void {
+  const killGroup = (signal: NodeJS.Signals) => {
+    try {
+      if (detached && child.pid !== undefined) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {
+      // Process may already have exited.
+    }
+  };
+  killGroup('SIGTERM');
+  setTimeout(() => killGroup('SIGKILL'), 2000).unref();
+}
 
 export const runProcess: Runner = (file, args, options = {}) =>
   new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
     const finish = (result: RunResult) => {
       if (settled) return;
@@ -48,14 +65,36 @@ export const runProcess: Runner = (file, args, options = {}) =>
       resolve(result);
     };
 
-    const child = spawn(file, args, { shell: options.shell === true, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const detached = options.shell === true && process.platform !== 'win32';
+    const child = spawn(file, args, {
+      shell: options.shell === true,
+      detached,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
     const timer = setTimeout(() => {
-      child.kill();
+      terminateChild(child, detached);
       finish({ code: null, stdout, stderr: 'timed out', missing: false });
     }, options.timeoutMs ?? PROMPT_TIMEOUT_MS);
 
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdoutBytes += Buffer.byteLength(chunk);
+      if (stdoutBytes > MAX_PROCESS_OUTPUT_BYTES) {
+        terminateChild(child, detached);
+        finish({ code: null, stdout: '', stderr: 'output exceeded 64 KB limit', missing: false });
+        return;
+      }
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderrBytes += Buffer.byteLength(chunk);
+      if (stderrBytes > MAX_PROCESS_OUTPUT_BYTES) {
+        terminateChild(child, detached);
+        finish({ code: null, stdout: '', stderr: 'error output exceeded 64 KB limit', missing: false });
+        return;
+      }
+      stderr += chunk;
+    });
     child.on('error', (error: NodeJS.ErrnoException) => {
       finish({ code: null, stdout, stderr: error.message, missing: error.code === 'ENOENT' });
     });
@@ -135,12 +174,16 @@ export function macKeychain(run: Runner = runProcess, keychain?: string): Secret
 const SECRET_TOOL_MISSING =
   'secret-tool is not installed. Install it (the package is libsecret-tools on Debian and Ubuntu, libsecret on Fedora and Arch), or set FORGE_API_TOKEN_COMMAND to read the token from your password manager.';
 
-export function linuxSecretService(run: Runner = runProcess): SecretStore {
+// Use a fixed system path so a writable directory earlier in PATH cannot intercept the token on stdin.
+const SECRET_TOOL_PATHS = ['/usr/bin/secret-tool', '/bin/secret-tool'];
+const resolveSecretTool = () => SECRET_TOOL_PATHS.find((candidate) => existsSync(candidate)) ?? SECRET_TOOL_PATHS[0]!;
+
+export function linuxSecretService(run: Runner = runProcess, binary: string = resolveSecretTool()): SecretStore {
   const name = 'the system keyring';
-  const attributes = (account: string) => ['service', SERVICE, 'account', account];
+  const attributes = (account: string) => ['--', 'service', SERVICE, 'account', account];
 
   const get = async (account: string): Promise<string | undefined> => {
-    const result = await run('secret-tool', ['lookup', ...attributes(account)]);
+    const result = await run(binary, ['lookup', ...attributes(account)]);
     // A machine without secret-tool simply has no saved token; `set` is where that is reported.
     if (result.missing) return undefined;
     if (result.code === 0) return withoutFinalNewline(result.stdout) || undefined;
@@ -153,7 +196,7 @@ export function linuxSecretService(run: Runner = runProcess): SecretStore {
     name,
     get,
     async set(account, secret) {
-      const result = await run('secret-tool', ['store', `--label=${LABEL}`, ...attributes(account)], { input: secret });
+      const result = await run(binary, ['store', `--label=${LABEL}`, ...attributes(account)], { input: secret });
       if (result.missing) throw new SecretStoreError(SECRET_TOOL_MISSING);
       if (result.code !== 0) {
         throw new SecretStoreError(`Could not write to ${name}: ${firstLine(result.stderr) || `exit code ${result.code}`}.`);
@@ -164,7 +207,7 @@ export function linuxSecretService(run: Runner = runProcess): SecretStore {
     },
     async delete(account) {
       if ((await get(account)) === undefined) return false;
-      const result = await run('secret-tool', ['clear', ...attributes(account)]);
+      const result = await run(binary, ['clear', ...attributes(account)]);
       if (result.code !== 0) {
         throw new SecretStoreError(`Could not remove the token from ${name}: ${firstLine(result.stderr) || `exit code ${result.code}`}.`);
       }

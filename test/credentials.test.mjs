@@ -7,8 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { runCli } from '../dist/cli.js';
-import { loadConfig } from '../dist/config.js';
-import { SecretStoreError, linuxSecretService, macKeychain, systemSecretStore } from '../dist/secret-store.js';
+import { ForgeApiError, ForgeClient } from '../dist/client.js';
+import { ConfigError, loadConfig } from '../dist/config.js';
+import { Forge } from '../dist/forge.js';
+import { Registry } from '../dist/registry.js';
+import { SecretStoreError, linuxSecretService, macKeychain, runProcess, systemSecretStore } from '../dist/secret-store.js';
 import { TokenError, TokenProvider } from '../dist/token.js';
 import { startMockForge } from './mock-forge.mjs';
 
@@ -138,8 +141,8 @@ describe('Linux Secret Service', () => {
     const { run, calls } = fakeRunner((call) => (call.args[0] === 'lookup' ? ok('tok_123') : ok()));
     await linuxSecretService(run).set(FORGE, 'tok_123');
 
-    assert.equal(calls[0].file, 'secret-tool');
-    assert.deepEqual(calls[0].args.slice(-4), ['service', 'forge-mcp', 'account', FORGE]);
+    assert.match(calls[0].file, /^\/(?:usr\/)?bin\/secret-tool$/);
+    assert.deepEqual(calls[0].args.slice(-5), ['--', 'service', 'forge-mcp', 'account', FORGE]);
     assert.equal(calls[0].args[0], 'store');
     assert.equal(calls[0].input, 'tok_123');
     for (const call of calls) assert.ok(!call.args.includes('tok_123'), 'token in arguments');
@@ -310,5 +313,85 @@ describe('login, logout and status', () => {
     const none = await cli('status');
     assert.equal(none.code, 1);
     assert.match(none.output, /Token: none found/);
+  });
+});
+
+describe('transport and process hardening', () => {
+  test('FORGE_API_URL enforces https (except loopback), rejects credentials/query/fragment, and normalizes origin', () => {
+    assert.equal(loadConfig({ FORGE_API_URL: 'HTTPS://FORGE.LARAVEL.COM/api///' }, 'test').apiUrl, 'https://forge.laravel.com/api');
+    assert.equal(loadConfig({ FORGE_API_URL: 'http://127.0.0.1:8080/' }, 'test').apiUrl, 'http://127.0.0.1:8080');
+    for (const bad of [
+      'http://forge.laravel.com/api',
+      'https://user:pass@forge.laravel.com/api',
+      'https://forge.laravel.com/api?foo=bar',
+      'https://forge.laravel.com/api#frag',
+      'not-a-url',
+    ]) {
+      assert.throws(() => loadConfig({ FORGE_API_URL: bad }, 'test'), ConfigError, bad);
+    }
+  });
+
+  test('ForgeClient disables redirects, checks origin/path, and caps oversized responses', async () => {
+    const cfg = loadConfig({ FORGE_API_TOKEN: 'tok', FORGE_API_URL: 'https://forge.laravel.com/api' }, 'test');
+    let seenInit;
+    const okClient = new ForgeClient(
+      cfg,
+      undefined,
+      async (_url, init) => {
+        seenInit = init;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+      128,
+    );
+    await okClient.request('GET', '/me');
+    assert.equal(seenInit.redirect, 'error');
+
+    await assert.rejects(okClient.request('GET', 'https://evil.example/steal'), /non-relative path/);
+
+    const hugeHeader = new ForgeClient(
+      cfg,
+      undefined,
+      async () => new Response('x', { status: 200, headers: { 'content-length': '9999' } }),
+      128,
+    );
+    await assert.rejects(hugeHeader.request('GET', '/me'), (err) => err instanceof ForgeApiError && /larger than/.test(err.message));
+
+    const hugeStream = new ForgeClient(
+      cfg,
+      undefined,
+      async () => new Response('x'.repeat(512), { status: 200 }),
+      128,
+    );
+    await assert.rejects(hugeStream.request('GET', '/me'), (err) => err instanceof ForgeApiError && /larger than/.test(err.message));
+  });
+
+  test('runProcess caps oversized stdout', async () => {
+    const result = await runProcess(process.execPath, ['-e', "process.stdout.write('x'.repeat(100_000))"]);
+    assert.equal(result.code, null);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /64 KB/);
+  });
+
+  test('Forge clears cached organizations when a 401 rotates the token', async () => {
+    const cfg = loadConfig({ FORGE_API_URL: 'https://forge.laravel.com/api' }, 'test');
+    const store = memoryStore({ [cfg.apiUrl]: 'tok-1' });
+    let activeToken = 'tok-1';
+    const client = new ForgeClient(cfg, new TokenProvider(cfg, store), async (url, init) => {
+      const auth = init.headers.Authorization;
+      if (auth !== `Bearer ${activeToken}`) return new Response(JSON.stringify({ message: 'Unauthenticated.' }), { status: 401 });
+      if (String(url).includes('/orgs')) {
+        const slug = activeToken === 'tok-1' ? 'org-a' : 'org-b';
+        return new Response(JSON.stringify({ data: [{ id: '1', type: 'organizations', attributes: { slug, name: slug } }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: { id: '1', type: 'users', attributes: { name: 'U' } } }), { status: 200 });
+    });
+    const forge = new Forge(cfg, Registry.load(), client);
+    assert.deepEqual((await forge.listOrganizations()).map((o) => o.slug), ['org-a']);
+
+    // Rotate the token so the next request triggers a 401 and reloads from the store.
+    activeToken = 'tok-2';
+    store.items.set(cfg.apiUrl, 'tok-2');
+    await forge.execute('me');
+    assert.deepEqual((await forge.listOrganizations()).map((o) => o.slug), ['org-b']);
   });
 });

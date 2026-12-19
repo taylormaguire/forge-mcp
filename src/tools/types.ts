@@ -50,15 +50,24 @@ function typesOf(schema: JsonSchema): string[] {
   return schema.type ? [schema.type] : [];
 }
 
+function matchesType(value: unknown, type: string): boolean {
+  if (type === 'null') return value === null;
+  if (type === 'array') return Array.isArray(value);
+  if (type === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (type === 'integer') return typeof value === 'number' && Number.isInteger(value);
+  if (type === 'number') return typeof value === 'number' && Number.isFinite(value);
+  return typeof value === type;
+}
+
 /**
  * Checks arguments against a tool's schema and converts obvious near-misses,
  * such as a numeric ID sent as a string. Forge validates the details.
  */
 export function checkArgs(tool: ToolDef, raw: unknown): Record<string, unknown> {
-  const args = (typeof raw === 'object' && raw !== null ? { ...raw } : {}) as Record<string, unknown>;
+  const args = (typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? { ...raw } : {}) as Record<string, unknown>;
   const properties = tool.inputSchema.properties;
 
-  const unknown = Object.keys(args).filter((key) => !(key in properties));
+  const unknown = Object.keys(args).filter((key) => !Object.hasOwn(properties, key));
   if (unknown.length > 0) {
     throw new ToolError(
       `${tool.name} does not take ${unknown.map((k) => `"${k}"`).join(', ')}. It takes: ${Object.keys(properties).join(', ')}.`,
@@ -88,8 +97,29 @@ export function checkArgs(tool: ToolDef, raw: unknown): Record<string, unknown> 
       throw new ToolError(`"${key}" must be a whole number.`);
     }
     if (types.includes('array') && !Array.isArray(value) && !types.includes(typeof value)) value = [value];
-    if (schema.enum && !Array.isArray(value) && !schema.enum.includes(value)) {
-      throw new ToolError(`"${key}" must be one of: ${schema.enum.filter((v) => v !== null).join(', ')}.`);
+
+    if (types.length > 0 && !types.some((type) => matchesType(value, type))) {
+      throw new ToolError(`"${key}" must be of type ${types.join(' or ')}.`);
+    }
+    if (typeof value === 'number') {
+      if (typeof schema.minimum === 'number' && value < schema.minimum) {
+        throw new ToolError(`"${key}" must be at least ${schema.minimum}.`);
+      }
+      if (typeof schema.maximum === 'number' && value > schema.maximum) {
+        throw new ToolError(`"${key}" must be at most ${schema.maximum}.`);
+      }
+    }
+    if (schema.enum) {
+      if (Array.isArray(value) || !schema.enum.includes(value)) {
+        throw new ToolError(`"${key}" must be one of: ${schema.enum.filter((v) => v !== null).join(', ')}.`);
+      }
+    }
+    if (Array.isArray(value) && schema.items?.enum) {
+      const allowed = schema.items.enum;
+      const bad = value.find((item) => !allowed.includes(item));
+      if (bad !== undefined) {
+        throw new ToolError(`"${key}" entries must be one of: ${allowed.filter((v) => v !== null).join(', ')}.`);
+      }
     }
     args[key] = value;
   }
