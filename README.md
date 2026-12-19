@@ -448,6 +448,10 @@ Layout:
 - `src/tools/fallback.ts`: `search_api`, `describe_api_operation`, `call_api_read`, `call_api_write`
 - `skills/`: the agent guides
 
+### Releasing
+
+Set `version` in `package.json`, commit it, and publish a GitHub release tagged `v` plus that version, such as `v0.2.0`. The [Publish workflow](.github/workflows/publish.yml) checks that the tag matches, runs the tests and publishes to npm with a [provenance attestation](https://docs.npmjs.com/generating-provenance-statements) that links the package to the commit it was built from.
+
 ## Contributing
 
 Issues and pull requests are welcome. Run `npm test` before opening a pull request; it also fails if the tool reference above needs regenerating with `npm run readme`.
