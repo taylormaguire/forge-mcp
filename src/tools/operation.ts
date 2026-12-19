@@ -1,0 +1,144 @@
+// Builds an MCP tool from one Forge API operation, taking its parameters straight from the spec.
+import { requiredAccess, type JsonSchema, type Operation, type Registry } from '../registry.js';
+import { CONFIRM_ARG, LINES_ARG, ORGANIZATION_ARG, type ToolDef } from './types.js';
+
+export interface OperationToolSpec {
+  name: string;
+  op: string;
+  title: string;
+  description: string;
+  /** Query values sent unless the caller overrides them. */
+  defaultQuery?: Record<string, string>;
+  /** The response carries log or file text, so offer a "lines" argument. */
+  text?: boolean;
+  /** Body fields left out of the tool; they stay reachable through call_api. */
+  omit?: string[];
+}
+
+const PATH_ARG_NAMES: Record<string, string> = {
+  organization: 'organization',
+  domainRecord: 'domain_id',
+  providerRegion: 'region_id',
+  providerSize: 'size_id',
+  vpcId: 'vpc_id',
+};
+
+function snake(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+/** The argument name a path parameter gets in curated tools: {server} becomes server_id. */
+export function pathArgName(param: { name: string; type: string }): string {
+  const fixed = PATH_ARG_NAMES[param.name];
+  if (fixed) return fixed;
+  return param.type === 'integer' ? `${snake(param.name)}_id` : snake(param.name);
+}
+
+/** The argument name a query parameter gets: page[size] becomes page_size, filter[name] becomes filter_name. */
+export function queryArgName(name: string): string {
+  if (name === 'page[cursor]') return 'cursor';
+  return name.replace(/\[([^\]]+)\]/g, '_$1').replace(/[^A-Za-z0-9_]/g, '_');
+}
+
+export interface ArgMap {
+  path: Map<string, string>;
+  query: Map<string, string>;
+  body: string[];
+}
+
+export function buildInput(
+  op: Operation,
+  omit: string[] = [],
+): { schema: ToolDef['inputSchema']; map: ArgMap } {
+  const properties: Record<string, JsonSchema> = {};
+  const required: string[] = [];
+  const map: ArgMap = { path: new Map(), query: new Map(), body: [] };
+  const hasSite = op.pathParams.some((p) => p.name === 'site');
+
+  const add = (arg: string, schema: JsonSchema, source: string) => {
+    if (arg in properties) throw new Error(`${op.id}: argument "${arg}" from ${source} collides with another parameter.`);
+    properties[arg] = schema;
+  };
+
+  for (const param of op.pathParams) {
+    const arg = pathArgName(param);
+    map.path.set(arg, param.name);
+    if (param.name === 'organization') {
+      add(arg, ORGANIZATION_ARG, 'path');
+      continue;
+    }
+    if (param.name === 'server' && hasSite) {
+      add(arg, { type: 'integer', description: 'The server ID. Optional: it is looked up from the site when left out.' }, 'path');
+      continue;
+    }
+    add(arg, { type: param.type, description: param.description ?? `The ${snake(param.name).replace(/_/g, ' ')}${param.type === 'integer' ? ' ID' : ''}.` }, 'path');
+    required.push(arg);
+  }
+
+  for (const param of op.query) {
+    const arg = queryArgName(param.name);
+    map.query.set(arg, param.name);
+    const schema: JsonSchema = { ...param.schema };
+    if (param.description) schema.description = param.description;
+    if (param.name === 'page[size]') schema.description = 'Results per page. Defaults to 30.';
+    if (param.name === 'page[cursor]') schema.description = 'Pass next_cursor from the previous page to continue.';
+    if (param.name === 'sort') schema.description = 'Fields to sort by. Prefix a field with "-" for descending.';
+    if (param.name === 'include') schema.description = 'Related resources to include in the response.';
+    add(arg, schema, 'query');
+  }
+
+  const bodySchema = op.body?.schema;
+  if (bodySchema?.properties) {
+    for (const [name, schema] of Object.entries(bodySchema.properties)) {
+      if (omit.includes(name)) continue;
+      add(name, schema, 'body');
+      map.body.push(name);
+    }
+    for (const name of bodySchema.required ?? []) {
+      if (!omit.includes(name)) required.push(name);
+    }
+  }
+
+  return { schema: { type: 'object', properties, required, additionalProperties: false }, map };
+}
+
+export function operationTool(registry: Registry, spec: OperationToolSpec): ToolDef & { operationId: string } {
+  const op = registry.get(spec.op);
+  const { schema, map } = buildInput(op, spec.omit);
+  const access = requiredAccess(op);
+
+  if (access === 'full') {
+    schema.properties.confirm = CONFIRM_ARG;
+  }
+  if (spec.text) schema.properties.lines = LINES_ARG;
+
+  const suffix: string[] = [];
+  if (op.method !== 'GET' && op.mode === 'async') suffix.push('Forge applies this in the background.');
+  if (access === 'full') suffix.push('Irreversible: needs full access and confirm: true after the user agrees.');
+
+  return {
+    operationId: op.id,
+    name: spec.name,
+    title: spec.title,
+    description: [spec.description, ...suffix].join(' '),
+    inputSchema: schema,
+    access,
+    destructive: op.method === 'DELETE' || access === 'full',
+    idempotent: op.method === 'GET' || op.method === 'PUT',
+    handler: async (args, { forge }) => {
+      const path: Record<string, unknown> = {};
+      for (const [arg, name] of map.path) if (args[arg] !== undefined) path[name] = args[arg];
+      const query: Record<string, unknown> = { ...(spec.defaultQuery ?? {}) };
+      for (const [arg, name] of map.query) if (args[arg] !== undefined) query[name] = args[arg];
+      const body: Record<string, unknown> = {};
+      for (const name of map.body) if (args[name] !== undefined) body[name] = args[name];
+      return forge.execute(op.id, {
+        path,
+        query,
+        body,
+        confirm: args.confirm === true,
+        maxLines: typeof args.lines === 'number' ? args.lines : undefined,
+      });
+    },
+  };
+}

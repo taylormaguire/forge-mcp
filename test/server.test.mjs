@@ -1,0 +1,458 @@
+// End-to-end tests: a real MCP client talks to the built server over stdio, which talks to a mock Forge API.
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ENV_CONTENT, startMockForge } from './mock-forge.mjs';
+
+async function connect(mock, env = {}) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['dist/index.js'],
+    env: {
+      PATH: process.env.PATH,
+      FORGE_API_TOKEN: 'test-token',
+      FORGE_API_URL: mock.url,
+      FORGE_POLL_INTERVAL_MS: '20',
+      ...env,
+    },
+    stderr: 'pipe',
+  });
+  const client = new Client({ name: 'forge-mcp-tests', version: '0.0.0' });
+  await client.connect(transport);
+  return client;
+}
+
+async function call(client, name, args = {}) {
+  const result = await client.callTool({ name, arguments: args });
+  const text = result.content[0].text;
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = undefined;
+  }
+  return { isError: result.isError === true, text, json };
+}
+
+describe('tool surface', () => {
+  let mock;
+  before(async () => (mock = await startMockForge()));
+  after(() => mock.close());
+
+  test('read-only connections are offered no tools that change anything', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-only' });
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
+    for (const hidden of ['deploy_site', 'run_command', 'create_server', 'delete_site', 'set_environment_variables']) {
+      assert.ok(!names.includes(hidden), `${hidden} should be hidden`);
+    }
+    for (const shown of ['get_context', 'diagnose_site', 'list_servers', 'search_api', 'call_api', 'get_skill']) {
+      assert.ok(names.includes(shown), `${shown} should be offered`);
+    }
+    assert.ok(tools.every((tool) => tool.annotations.readOnlyHint === true));
+    await client.close();
+  });
+
+  test('read-write hides irreversible tools; full offers them with a confirm argument', async () => {
+    const readWrite = await connect(mock);
+    const rwNames = (await readWrite.listTools()).tools.map((tool) => tool.name);
+    assert.ok(rwNames.includes('deploy_site'));
+    assert.ok(!rwNames.includes('delete_server'));
+    await readWrite.close();
+
+    const full = await connect(mock, { FORGE_ACCESS_LEVEL: 'full' });
+    const { tools } = await full.listTools();
+    const deleteServer = tools.find((tool) => tool.name === 'delete_server');
+    assert.ok(deleteServer);
+    assert.ok('confirm' in deleteServer.inputSchema.properties);
+    assert.equal(deleteServer.annotations.destructiveHint, true);
+    await full.close();
+  });
+
+  test('every tool has a valid object schema and the server gives instructions', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'full' });
+    const { tools } = await client.listTools();
+    assert.ok(tools.length >= 60);
+    for (const tool of tools) {
+      assert.equal(tool.inputSchema.type, 'object', tool.name);
+      for (const required of tool.inputSchema.required ?? []) {
+        assert.ok(required in tool.inputSchema.properties, `${tool.name} requires unknown "${required}"`);
+      }
+      assert.ok(tool.description.length > 20, tool.name);
+    }
+    assert.match(client.getInstructions(), /get_context/);
+    await client.close();
+  });
+
+  test('skills are served as a tool and as resources', async () => {
+    const client = await connect(mock);
+    const listed = await call(client, 'get_skill');
+    assert.ok(listed.json.skills.some((skill) => skill.name === 'deploy-site'));
+    const skill = await call(client, 'get_skill', { name: 'deploy-site' });
+    assert.match(skill.text, /\$CREATE_RELEASE\(\)/);
+    const { resources } = await client.listResources();
+    assert.ok(resources.some((resource) => resource.uri === 'forge-skill://debug-site'));
+    const read = await client.readResource({ uri: 'forge-skill://debug-site' });
+    assert.match(read.contents[0].text, /diagnose_site/);
+    await client.close();
+  });
+});
+
+describe('reading', () => {
+  let mock;
+  let client;
+  before(async () => {
+    mock = await startMockForge();
+    client = await connect(mock);
+  });
+  after(async () => {
+    await client.close();
+    await mock.close();
+  });
+
+  test('get_context reports the user, organizations and access', async () => {
+    const { json } = await call(client, 'get_context');
+    assert.equal(json.user.email, 'test@example.com');
+    assert.deepEqual(json.organizations, [{ slug: 'acme', name: 'ACME', access: 'read-write' }]);
+    assert.equal(json.default_organization, 'acme');
+    assert.equal(json.rate_limit.remaining, 55);
+  });
+
+  test('list tools translate arguments to API query parameters and flatten the result', async () => {
+    const { json } = await call(client, 'list_servers', { page_size: 5, filter_name: 'prod', sort: ['-created_at', 'name'] });
+    const request = mock.state.requests.findLast((r) => r.path === '/orgs/acme/servers');
+    assert.deepEqual(request.query, { 'page[size]': '5', 'filter[name]': 'prod', sort: '-created_at,name' });
+    assert.equal(request.authorization, 'Bearer test-token');
+    assert.equal(json.items[0].name, 'prod-app-1');
+    assert.equal(json.items[0].credential_id, 9, 'ids are not treated as credentials');
+    assert.equal(json.next_cursor, 'cursor-2');
+  });
+
+  test('site tools find the server when only a site ID is given', async () => {
+    const { json } = await call(client, 'get_deployment_script', { site_id: 10 });
+    assert.match(json.content, /\$ACTIVATE_RELEASE\(\)/);
+  });
+
+  test('unknown and missing arguments are explained', async () => {
+    const unknown = await call(client, 'get_server', { server_id: 1, nonsense: true });
+    assert.ok(unknown.isError);
+    assert.match(unknown.text, /does not take "nonsense"/);
+    const missing = await call(client, 'get_server', {});
+    assert.match(missing.text, /needs "server_id"/);
+  });
+
+  test('numeric IDs sent as strings are accepted', async () => {
+    const { json, isError } = await call(client, 'get_server', { server_id: '1' });
+    assert.equal(isError, false);
+    assert.equal(json.name, 'prod-app-1');
+  });
+
+  test('diagnose_site gathers evidence and points at what is wrong', async () => {
+    const failing = await startMockForge({ deploymentOutcome: 'failed' });
+    const other = await connect(failing);
+    const { json } = await call(other, 'diagnose_site', { site_id: 10 });
+    assert.equal(json.site.name, 'example.com');
+    assert.match(json.failed_deployment_log.output, /SQLSTATE/);
+    assert.match(json.application_log.content, /Something broke/);
+    assert.ok(json.findings.some((finding) => /deployment \(500\) ended as "failed"/.test(finding)));
+    assert.ok(json.findings.some((finding) => /example\.com is "securing"/.test(finding)));
+    await other.close();
+    await failing.close();
+  });
+
+  test('a rate-limited request is retried after the wait Forge asks for', async () => {
+    const { json, isError } = await call(client, 'list_firewall_rules', { server_id: 1 });
+    assert.equal(isError, false);
+    assert.equal(json.items[0].name, 'SSH');
+    assert.equal(mock.state.rateLimitHits, 2);
+  });
+
+  test('validation errors from Forge name the fields', async () => {
+    const result = await call(client, 'create_domain', {
+      site_id: 10,
+      name: '',
+      allow_wildcard_subdomains: false,
+      www_redirect_type: 'none',
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /rejected the input\. name: The name field is required\./);
+  });
+
+  test('a missing token gives a setup message instead of a crash', async () => {
+    const noToken = await connect(mock, { FORGE_API_TOKEN: '' });
+    const result = await call(noToken, 'get_context');
+    assert.ok(result.isError);
+    assert.match(result.text, /FORGE_API_TOKEN is not set/);
+    await noToken.close();
+  });
+});
+
+describe('workflows', () => {
+  test('deploy_site waits for the deployment and returns the end of its log', async () => {
+    const mock = await startMockForge();
+    const client = await connect(mock);
+    const { json } = await call(client, 'deploy_site', { site_id: 10 });
+    assert.equal(json.succeeded, true);
+    assert.equal(json.deployment.status, 'finished');
+    assert.equal(json.log.output.split('\n').length, 25);
+    assert.ok(mock.state.deploymentPolls >= 3);
+    await client.close();
+    await mock.close();
+  });
+
+  test('a failed deployment comes back with enough log to see why', async () => {
+    const mock = await startMockForge({ deploymentOutcome: 'failed' });
+    const client = await connect(mock);
+    const { json } = await call(client, 'deploy_site', { site_id: 10 });
+    assert.equal(json.succeeded, false);
+    assert.match(json.log.output, /SQLSTATE\[42S01\]/);
+    assert.equal(json.log.output.split('\n').length, 150);
+    await client.close();
+    await mock.close();
+  });
+
+  test('deploy_site reports a deployment that outlasts the wait', async () => {
+    const mock = await startMockForge();
+    const client = await connect(mock, { FORGE_POLL_INTERVAL_MS: '4000' });
+    const { json } = await call(client, 'deploy_site', { site_id: 10, timeout_seconds: 5 });
+    assert.equal(json.still_running, true);
+    assert.match(json.note, /get_deployment/);
+    await client.close();
+    await mock.close();
+  });
+
+  test('run_command finds the command Forge created and returns its output', async () => {
+    const mock = await startMockForge();
+    const client = await connect(mock);
+    const { json } = await call(client, 'run_command', { site_id: 10, command: 'php artisan about' });
+    assert.equal(json.succeeded, true);
+    assert.equal(json.command.exit_code, 0);
+    assert.match(json.output, /production/);
+    const posted = mock.state.requests.find((r) => r.method === 'POST' && r.path.endsWith('/commands'));
+    assert.deepEqual(posted.body, { command: 'php artisan about' });
+    await client.close();
+    await mock.close();
+  });
+});
+
+describe('secrets', () => {
+  let mock;
+  let client;
+  before(async () => {
+    mock = await startMockForge();
+    client = await connect(mock);
+  });
+  after(async () => {
+    await client.close();
+    await mock.close();
+  });
+
+  test('get_environment masks secrets and keeps non-secret settings readable', async () => {
+    const { json, text } = await call(client, 'get_environment', { site_id: 10 });
+    assert.match(json.content, /APP_ENV=production/);
+    assert.match(json.content, /DB_HOST=127\.0\.0\.1/);
+    assert.match(json.content, /APP_KEY=\[masked\]/);
+    assert.match(json.content, /DB_PASSWORD=\[masked\]/);
+    assert.match(json.content, /STRIPE_SECRET=\[masked\]/);
+    assert.match(json.content, /DATABASE_URL=\[masked\]/);
+    assert.match(json.content, /EMPTY_VALUE=$/m);
+    for (const secret of ['c2VjcmV0', 's3cret', 'sk_live', 'hunter2']) assert.ok(!text.includes(secret), secret);
+  });
+
+  test('the same masking applies when the file is read through call_api', async () => {
+    const { text } = await call(client, 'call_api', {
+      operation_id: 'organizations.servers.sites.environment.show',
+      path_params: { site: 10 },
+    });
+    assert.ok(!text.includes('sk_live'));
+    assert.match(text, /STRIPE_SECRET=\[masked\]/);
+  });
+
+  test('reveal is refused unless the user has enabled it', async () => {
+    const refused = await call(client, 'get_environment', { site_id: 10, reveal: true });
+    assert.ok(refused.isError);
+    assert.match(refused.text, /FORGE_REVEAL_SECRETS/);
+
+    const allowed = await connect(mock, { FORGE_REVEAL_SECRETS: 'true' });
+    const shown = await call(allowed, 'get_environment', { site_id: 10, reveal: true });
+    assert.match(shown.json.content, /STRIPE_SECRET=sk_live_abc123/);
+    const stillMasked = await call(allowed, 'get_environment', { site_id: 10 });
+    assert.match(stillMasked.json.content, /STRIPE_SECRET=\[masked\]/);
+    await allowed.close();
+  });
+
+  test('deploy hook URLs and returned passwords are hidden, and a write says so', async () => {
+    const hook = await call(client, 'call_api', {
+      operation_id: 'organizations.servers.sites.deployments.deploy-hook.show',
+      path_params: { site: 10 },
+    });
+    assert.equal(hook.json.url, '[masked]');
+    const user = await call(client, 'create_database_user', { server_id: 1, name: 'reports', password: 'Sup3r-secret' });
+    assert.equal(user.json.password, '[masked]');
+    assert.match(user.json.hidden, /1 credential value/);
+    assert.ok(!user.text.includes('Sup3r-secret'));
+  });
+
+  test('set_environment_variables changes only the named keys and never echoes values', async () => {
+    const result = await call(client, 'set_environment_variables', {
+      site_id: 10,
+      set: { APP_DEBUG: 'true', MAIL_FROM_NAME: 'Acme Support', NEW_TOKEN: 'tok_123' },
+      unset: ['STRIPE_SECRET', 'NOT_THERE'],
+    });
+    assert.deepEqual(result.json.updated, ['APP_DEBUG']);
+    assert.deepEqual(result.json.added, ['MAIL_FROM_NAME', 'NEW_TOKEN']);
+    assert.deepEqual(result.json.removed, ['STRIPE_SECRET']);
+    assert.deepEqual(result.json.not_found, ['NOT_THERE']);
+    assert.ok(!result.text.includes('tok_123'));
+
+    const written = mock.state.environment;
+    assert.match(written, /^APP_DEBUG=true$/m);
+    assert.match(written, /^MAIL_FROM_NAME="Acme Support"$/m);
+    assert.match(written, /^NEW_TOKEN=tok_123$/m);
+    assert.ok(!written.includes('STRIPE_SECRET'));
+    // Secrets the connection could not see are written back untouched.
+    assert.match(written, /^APP_KEY=base64:c2VjcmV0LWFwcC1rZXk=$/m);
+    assert.match(written, /^DB_PASSWORD="s3cret pass"$/m);
+    assert.match(written, /^# Database$/m);
+    assert.ok(ENV_CONTENT.includes('STRIPE_SECRET'));
+  });
+
+  test('the mask placeholder is never sent back to Forge', async () => {
+    const before = mock.state.requests.length;
+    const result = await call(client, 'call_api', {
+      operation_id: 'organizations.servers.sites.environment.update',
+      path_params: { site: 10 },
+      body: { environment: 'APP_KEY=[masked]\n' },
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /set_environment_variables/);
+    assert.ok(!mock.state.requests.slice(before).some((r) => r.method === 'PUT'));
+  });
+});
+
+describe('access levels', () => {
+  let mock;
+  before(async () => (mock = await startMockForge({ organizations: ['acme', 'client-x', 'old-co'] })));
+  after(() => mock.close());
+
+  const writes = (state) => state.requests.filter((r) => r.method !== 'GET').length;
+
+  test('read-only refuses writes through call_api without contacting Forge', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-only', FORGE_ORG: 'acme' });
+    const before = writes(mock.state);
+    const result = await call(client, 'call_api', {
+      operation_id: 'organizations.servers.sites.deployments.store',
+      path_params: { server: 1, site: 10 },
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /needs read-write access, but this connection has read-only access/);
+    assert.equal(writes(mock.state), before);
+    await client.close();
+  });
+
+  test('read-write refuses irreversible operations', async () => {
+    const client = await connect(mock, { FORGE_ORG: 'acme' });
+    const before = writes(mock.state);
+    const result = await call(client, 'call_api', {
+      operation_id: 'organizations.servers.sites.destroy',
+      path_params: { server: 1, site: 10 },
+      confirm: true,
+    });
+    assert.ok(result.isError);
+    assert.match(result.text, /needs full access/);
+    assert.equal(writes(mock.state), before);
+    await client.close();
+  });
+
+  test('full access still needs confirm: true before anything irreversible', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG: 'acme' });
+    const before = writes(mock.state);
+    const unconfirmed = await call(client, 'delete_site', { server_id: 1, site_id: 10 });
+    assert.ok(unconfirmed.isError);
+    assert.match(unconfirmed.text, /cannot be undone/);
+    assert.equal(writes(mock.state), before);
+
+    const confirmed = await call(client, 'delete_site', { server_id: 1, site_id: 10, confirm: true });
+    assert.equal(confirmed.isError, false);
+    assert.equal(writes(mock.state), before + 1);
+    assert.equal(mock.state.requests.at(-1).method, 'DELETE');
+    await client.close();
+  });
+
+  test('per-organization levels override the default and hidden organizations stay hidden', async () => {
+    const client = await connect(mock, {
+      FORGE_ACCESS_LEVEL: 'read-write',
+      FORGE_ORG_ACCESS: 'client-x=read-only, old-co=none',
+    });
+    const context = await call(client, 'get_context');
+    assert.deepEqual(
+      context.json.organizations.map((org) => [org.slug, org.access]),
+      [
+        ['acme', 'read-write'],
+        ['client-x', 'read-only'],
+      ],
+    );
+
+    const ambiguous = await call(client, 'list_servers');
+    assert.match(ambiguous.text, /several organizations \(acme, client-x\)/);
+
+    const readOnlyOrg = await call(client, 'deploy_site', { organization: 'client-x', server_id: 1, site_id: 10 });
+    assert.match(readOnlyOrg.text, /read-only access to "client-x"/);
+    assert.match(readOnlyOrg.text, /FORGE_ORG_ACCESS for "client-x"/);
+
+    const hidden = await call(client, 'list_servers', { organization: 'old-co' });
+    assert.match(hidden.text, /hidden from this connection/);
+
+    const everySite = await call(client, 'call_api', { operation_id: 'sites.index' });
+    assert.match(everySite.text, /List sites per organization/);
+    await client.close();
+  });
+
+  test('an invalid access level stops the server with a clear message', async () => {
+    await assert.rejects(connect(mock, { FORGE_ACCESS_LEVEL: 'everything' }));
+  });
+});
+
+describe('full API fallback', () => {
+  let mock;
+  let client;
+  before(async () => {
+    mock = await startMockForge();
+    client = await connect(mock);
+  });
+  after(async () => {
+    await client.close();
+    await mock.close();
+  });
+
+  test('search_api finds operations without a dedicated tool and names the tool when there is one', async () => {
+    const redirects = await call(client, 'search_api', { query: 'redirect rule' });
+    assert.ok(redirects.json.operations.some((op) => op.operation_id === 'organizations.servers.sites.redirect-rules.store'));
+    const deployments = await call(client, 'search_api', { query: 'deployment log' });
+    const log = deployments.json.operations.find((op) => op.operation_id === 'organizations.servers.sites.deployments.log.show');
+    assert.equal(log.dedicated_tool, 'get_deployment_log');
+    const area = await call(client, 'search_api', { area: 'Redirect Rules' });
+    assert.equal(area.json.operations.length, 7);
+    const nothing = await call(client, 'search_api', { query: 'zzzz' });
+    assert.match(nothing.json.note, /No operations matched/);
+  });
+
+  test('describe_api_operation returns the body schema and access level', async () => {
+    const { json } = await call(client, 'describe_api_operation', {
+      operation_id: 'organizations.servers.sites.redirect-rules.store',
+    });
+    assert.equal(json.method, 'POST');
+    assert.deepEqual(json.body.schema.required, ['from', 'to', 'type']);
+    assert.equal(json.access, 'read-write');
+    const destructive = await call(client, 'describe_api_operation', { operation_id: 'organizations.servers.destroy' });
+    assert.equal(destructive.json.access, 'full');
+    assert.match(destructive.json.confirm, /confirm: true/);
+  });
+
+  test('call_api rejects path parameters the operation does not have', async () => {
+    const result = await call(client, 'call_api', { operation_id: 'organizations.servers.show', path_params: { server_id: 1 } });
+    assert.ok(result.isError);
+    assert.match(result.text, /no path parameter "server_id"/);
+  });
+});

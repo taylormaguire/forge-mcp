@@ -1,0 +1,214 @@
+// Turns Forge's JSON:API responses into compact objects and keeps secrets out of them.
+
+export const MASK = '[masked]';
+
+const SENSITIVE_KEY = /(password|passphrase|secret|private_key|privatekey|api_key|apikey|token|credential)/i;
+
+// Attributes that hold free text (logs, scripts, command output) rather than structured data.
+const TEXT_ATTRIBUTES = new Set(['content', 'output', 'log', 'config']);
+
+// .env keys whose values are configuration rather than secrets. Everything else is masked.
+const VISIBLE_ENV_KEYS = new Set([
+  'APP_NAME', 'APP_ENV', 'APP_DEBUG', 'APP_URL', 'APP_TIMEZONE', 'APP_LOCALE', 'APP_FALLBACK_LOCALE',
+  'APP_FAKER_LOCALE', 'APP_MAINTENANCE_DRIVER', 'APP_MAINTENANCE_STORE', 'ASSET_URL', 'BCRYPT_ROUNDS',
+  'LOG_CHANNEL', 'LOG_STACK', 'LOG_LEVEL', 'LOG_DEPRECATIONS_CHANNEL',
+  'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE',
+  'SESSION_DRIVER', 'SESSION_LIFETIME', 'SESSION_ENCRYPT', 'SESSION_PATH', 'SESSION_DOMAIN', 'SESSION_SECURE_COOKIE',
+  'BROADCAST_CONNECTION', 'BROADCAST_DRIVER', 'FILESYSTEM_DISK', 'QUEUE_CONNECTION', 'CACHE_STORE', 'CACHE_DRIVER',
+  'CACHE_PREFIX', 'MEMCACHED_HOST', 'REDIS_CLIENT', 'REDIS_HOST', 'REDIS_PORT',
+  'MAIL_MAILER', 'MAIL_SCHEME', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_ENCRYPTION', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME',
+  'AWS_DEFAULT_REGION', 'AWS_BUCKET', 'AWS_USE_PATH_STYLE_ENDPOINT',
+  'VITE_APP_NAME', 'OCTANE_SERVER', 'OCTANE_HTTPS', 'HORIZON_PREFIX', 'SCOUT_DRIVER', 'TELESCOPE_ENABLED',
+  'PULSE_ENABLED', 'NIGHTWATCH_ENABLED', 'REVERB_HOST', 'REVERB_PORT', 'REVERB_SCHEME', 'REVERB_SERVER_HOST',
+  'REVERB_SERVER_PORT', 'SANCTUM_STATEFUL_DOMAINS', 'NODE_ENV', 'PORT', 'HOST',
+]);
+
+const ENV_LINE = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_.]*)(\s*=\s*)(.*)$/;
+
+export interface ShapeOptions {
+  /** Show credential fields such as passwords and tokens. */
+  revealFields: boolean;
+  /** Show every value in .env content. */
+  revealEnv: boolean;
+  maxLines: number;
+  /** Counts the values that were hidden, so the caller can say so. */
+  masked?: { count: number };
+}
+
+export function tailLines(text: string, maxLines: number): { text: string; truncated: boolean; totalLines: number } {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  if (lines.length <= maxLines) return { text: lines.join('\n'), truncated: false, totalLines: lines.length };
+  return { text: lines.slice(-maxLines).join('\n'), truncated: true, totalLines: lines.length };
+}
+
+/** Masks every value in a .env file except well-known, non-secret configuration keys. */
+export function maskEnv(content: string): string {
+  return content
+    .split('\n')
+    .map((line) => {
+      const match = ENV_LINE.exec(line);
+      if (!match) return line;
+      const [, prefix, key, equals, value] = match as unknown as [string, string, string, string, string];
+      const bare = value.trim();
+      if (bare === '' || bare === '""' || bare === "''" || bare === 'null') return line;
+      const visible = VISIBLE_ENV_KEYS.has(key.toUpperCase()) && !SENSITIVE_KEY.test(key) && !/:\/\/[^/\s]*@/.test(value);
+      return visible ? line : `${prefix}${key}${equals}${MASK}`;
+    })
+    .join('\n');
+}
+
+function quoteEnvValue(value: string): string {
+  if (value === '') return '';
+  if (/^[A-Za-z0-9_./:@+,-]+$/.test(value)) return value;
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`;
+}
+
+/** Applies set/unset changes to a .env file, leaving every other line untouched. */
+export function applyEnvChanges(
+  content: string,
+  set: Record<string, string>,
+  unset: string[],
+): { content: string; added: string[]; updated: string[]; removed: string[]; missing: string[] } {
+  const pending = new Map(Object.entries(set));
+  const toRemove = new Set(unset);
+  const added: string[] = [];
+  const updated: string[] = [];
+  const removed: string[] = [];
+  const trailingNewline = content.endsWith('\n');
+  const lines = (trailingNewline ? content.slice(0, -1) : content).split('\n');
+  const output: string[] = [];
+
+  for (const line of lines) {
+    const match = ENV_LINE.exec(line);
+    if (!match) {
+      output.push(line);
+      continue;
+    }
+    const [, prefix, key, equals] = match as unknown as [string, string, string, string];
+    if (toRemove.has(key)) {
+      if (!removed.includes(key)) removed.push(key);
+      continue;
+    }
+    if (pending.has(key)) {
+      output.push(`${prefix}${key}${equals.trim() === '=' ? '=' : equals}${quoteEnvValue(pending.get(key) as string)}`);
+      pending.delete(key);
+      updated.push(key);
+      continue;
+    }
+    output.push(line);
+  }
+
+  if (pending.size > 0) {
+    if (output.length > 0 && output.at(-1) !== '') output.push('');
+    for (const [key, value] of pending) {
+      output.push(`${key}=${quoteEnvValue(value)}`);
+      added.push(key);
+    }
+  }
+
+  const missing = unset.filter((key) => !removed.includes(key));
+  const result = output.join('\n');
+  return { content: content === '' || trailingNewline ? `${result}\n` : result, added, updated, removed, missing };
+}
+
+function maskValue(key: string, value: unknown, options: ShapeOptions): unknown {
+  // Only strings can carry a secret; ids such as credential_id are references, not credentials.
+  if (options.revealFields || typeof value !== 'string' || value === '') return value;
+  if (SENSITIVE_KEY.test(key) && !/_ids?$/.test(key)) {
+    if (options.masked) options.masked.count += 1;
+    return MASK;
+  }
+  return value;
+}
+
+function shapeValue(key: string, value: unknown, options: ShapeOptions): unknown {
+  if (Array.isArray(value)) return value.map((item) => shapeValue(key, item, options));
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [childKey, child] of Object.entries(value)) out[childKey] = shapeValue(childKey, child, options);
+    return out;
+  }
+  return maskValue(key, value, options);
+}
+
+interface JsonApiResource {
+  id?: unknown;
+  type?: unknown;
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, { data?: unknown }>;
+}
+
+function isResource(value: unknown): value is JsonApiResource {
+  return typeof value === 'object' && value !== null && 'type' in value && ('attributes' in value || 'id' in value);
+}
+
+export function flattenResource(resource: JsonApiResource, options: ShapeOptions): Record<string, unknown> {
+  const out: Record<string, unknown> = { id: resource.id, type: resource.type };
+  const notes: string[] = [];
+
+  for (const [key, value] of Object.entries(resource.attributes ?? {})) {
+    if (typeof value === 'string' && TEXT_ATTRIBUTES.has(key)) {
+      let text = value;
+      if (resource.type === 'environments' && !options.revealEnv) text = maskEnv(text);
+      const tail = tailLines(text, options.maxLines);
+      out[key] = tail.text;
+      if (tail.truncated) notes.push(`${key} shows the last ${options.maxLines} of ${tail.totalLines} lines`);
+      continue;
+    }
+    // A deploy hook URL carries its own token, so the whole URL is a secret.
+    if (resource.type === 'deploymentHooks' && key === 'url' && !options.revealFields) {
+      if (options.masked) options.masked.count += 1;
+      out[key] = MASK;
+      continue;
+    }
+    out[key] = shapeValue(key, value, options);
+  }
+
+  const relationships: Record<string, unknown> = {};
+  for (const [name, relationship] of Object.entries(resource.relationships ?? {})) {
+    const data = relationship?.data;
+    if (Array.isArray(data)) relationships[name] = data.map((item) => (item as { id?: unknown }).id);
+    else if (typeof data === 'object' && data !== null) relationships[name] = (data as { id?: unknown }).id;
+  }
+  if (Object.keys(relationships).length > 0) out.relationships = relationships;
+  if (notes.length > 0) out.note = notes.join('; ');
+  return out;
+}
+
+/** Converts a raw Forge response body into the object a tool returns. */
+export function shapeResponse(data: unknown, options: ShapeOptions): unknown {
+  if (data === null || data === undefined || data === '') return { ok: true };
+  if (typeof data !== 'object') return data;
+  const body = data as { data?: unknown; meta?: Record<string, unknown>; included?: unknown };
+
+  if (Array.isArray(body.data)) {
+    const result: Record<string, unknown> = {
+      items: body.data.map((item) => (isResource(item) ? flattenResource(item, options) : shapeValue('', item, options))),
+    };
+    const nextCursor = body.meta?.next_cursor;
+    result.next_cursor = typeof nextCursor === 'string' ? nextCursor : null;
+    if (Array.isArray(body.included) && body.included.length > 0) {
+      result.included = body.included.map((item) => (isResource(item) ? flattenResource(item, options) : item));
+    }
+    return result;
+  }
+
+  if (isResource(body.data)) {
+    const result = flattenResource(body.data, options);
+    if (Array.isArray(body.included) && body.included.length > 0) {
+      result.included = body.included.map((item) => (isResource(item) ? flattenResource(item, options) : item));
+    }
+    return result;
+  }
+
+  return shapeValue('', data, options);
+}
+
+const MAX_OUTPUT_CHARS = 60_000;
+
+export function toText(result: unknown): string {
+  const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+  if (text.length <= MAX_OUTPUT_CHARS) return text;
+  return `${text.slice(0, MAX_OUTPUT_CHARS)}\n\n[Output cut at ${MAX_OUTPUT_CHARS} characters. Narrow the request with filters, a smaller page_size, or fewer lines.]`;
+}

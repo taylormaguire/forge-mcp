@@ -1,0 +1,354 @@
+// The hand-picked Forge operations that get their own tool. Parameters come from the spec;
+// names and descriptions are written for the agent. Everything else is reachable through call_api.
+import type { Registry } from '../registry.js';
+import { operationTool, type OperationToolSpec } from './operation.js';
+import type { ToolDef } from './types.js';
+
+const SERVER_LOG_KEYS =
+  'nginx-access, nginx-error, database-mysql, database-mariadb, database-postgresql, redis-server, meilisearch, ssh, unattended-upgrades, or php-<version> such as php-8.4';
+
+const SPECS: OperationToolSpec[] = [
+  // Servers
+  {
+    name: 'list_servers',
+    op: 'organizations.servers.index',
+    title: 'List servers',
+    description: 'List the servers in an organization, with provider, region, size, IP address, PHP and database versions, and whether each is ready.',
+  },
+  {
+    name: 'get_server',
+    op: 'organizations.servers.show',
+    title: 'Get server',
+    description: 'Get one server. For a fuller picture in one call, use get_server_overview.',
+  },
+  {
+    name: 'create_server',
+    op: 'organizations.servers.store',
+    title: 'Create server',
+    description:
+      'Provision a new server. This starts billing with the provider. Set "provider" and fill the matching provider object: for Laravel VPS use provider "laravel" with laravel.region_id and laravel.size_id; other providers also need credential_id from list_server_credentials. Look up valid regions and sizes with list_providers, list_provider_regions and list_provider_sizes first. Read the provision-server skill before using this.',
+  },
+  {
+    name: 'delete_server',
+    op: 'organizations.servers.destroy',
+    title: 'Delete server',
+    description: 'Delete a server from Forge and destroy it at the provider, with every site and database on it. Set preserve_at_provider to true to remove it from Forge only.',
+  },
+  {
+    name: 'server_action',
+    op: 'organizations.servers.actions.store',
+    title: 'Reboot or power-cycle server',
+    description: 'Reboot or power-cycle a whole server. Every site on it goes down until it is back. To restart one service, use service_action.',
+  },
+  {
+    name: 'list_server_events',
+    op: 'organizations.servers.events.index',
+    title: 'List server events',
+    description: 'List what Forge has run on a server (installs, restarts, config changes), newest first. Use get_server_event_output for the output of one.',
+    defaultQuery: { sort: '-created_at' },
+  },
+  {
+    name: 'get_server_event_output',
+    op: 'organizations.servers.events.output.show',
+    title: 'Get server event output',
+    description: 'Get the output of one server event, for example to see why an install or restart failed.',
+    text: true,
+  },
+  {
+    name: 'get_server_log',
+    op: 'organizations.servers.logs.show',
+    title: 'Get server log',
+    description: `Read a server-level log. "key" is one of: ${SERVER_LOG_KEYS}. For a site's own logs, use get_site_log.`,
+    text: true,
+  },
+  {
+    name: 'list_php_versions',
+    op: 'organizations.servers.php.versions.index',
+    title: 'List PHP versions',
+    description: 'List the PHP versions installed on a server and which are the CLI and site defaults.',
+  },
+  {
+    name: 'list_providers',
+    op: 'providers.index',
+    title: 'List server providers',
+    description: 'List the server providers Forge supports, with the IDs that list_provider_regions needs.',
+  },
+  {
+    name: 'list_provider_regions',
+    op: 'providers.regions.index',
+    title: 'List provider regions',
+    description: 'List the regions a provider offers. Use the region with list_provider_sizes and create_server.',
+  },
+  {
+    name: 'list_provider_sizes',
+    op: 'providers.regions.sizes.index',
+    title: 'List provider sizes',
+    description: 'List the server sizes a provider offers in one region.',
+  },
+  {
+    name: 'list_server_credentials',
+    op: 'organizations.server-credentials.index',
+    title: 'List server credentials',
+    description: 'List the provider accounts connected to an organization. create_server needs one of these IDs for every provider except Laravel VPS.',
+  },
+
+  // Sites
+  {
+    name: 'search_sites',
+    op: 'organizations.sites.index',
+    title: 'Search sites',
+    description: 'Find sites across every server in an organization, optionally by name. The quickest way to turn a domain into a site ID and server ID.',
+    defaultQuery: { include: 'server' },
+  },
+  {
+    name: 'get_site',
+    op: 'organizations.sites.show',
+    title: 'Get site',
+    description: 'Get one site: status, repository and branch, PHP version, deployment settings and maintenance mode. For troubleshooting, use diagnose_site.',
+  },
+  {
+    name: 'create_site',
+    op: 'organizations.servers.sites.store',
+    title: 'Create site',
+    description:
+      'Create a site on a server. "name" is the domain, or the subdomain when domain_mode is "on-forge". Zero-downtime deployments can only be chosen now, not added later. Read the create-site skill before using this.',
+    omit: ['private_deploy_key', 'statamic_super_user_password'],
+  },
+  {
+    name: 'update_site',
+    op: 'organizations.servers.sites.update',
+    title: 'Update site',
+    description: 'Change a site\'s type, PHP version, directories, deploy branch, push-to-deploy setting or release retention.',
+  },
+  {
+    name: 'delete_site',
+    op: 'organizations.servers.sites.destroy',
+    title: 'Delete site',
+    description: 'Delete a site and remove it from its server.',
+  },
+  {
+    name: 'update_site_repository',
+    op: 'organizations.servers.sites.git.update',
+    title: 'Set site repository',
+    description: 'Connect a site to a Git repository and branch, or switch it to a different one.',
+    omit: ['per_account_private_key'],
+  },
+  {
+    name: 'get_nginx_config',
+    op: 'organizations.servers.sites.nginx.show',
+    title: 'Get site Nginx config',
+    description: 'Read a site\'s Nginx configuration. Sites created since October 2025 keep one config per domain; reach those through call_api.',
+    text: true,
+  },
+  {
+    name: 'update_nginx_config',
+    op: 'organizations.servers.sites.nginx.update',
+    title: 'Update site Nginx config',
+    description: 'Replace a site\'s Nginx configuration. Read the current config first and change only what is needed; a broken config takes the site down.',
+  },
+
+  // Domains and certificates
+  {
+    name: 'list_domains',
+    op: 'organizations.servers.sites.domains.index',
+    title: 'List site domains',
+    description: 'List a site\'s domains with their status, www redirect and wildcard settings.',
+  },
+  {
+    name: 'create_domain',
+    op: 'organizations.servers.sites.domains.store',
+    title: 'Add domain to site',
+    description: 'Add a custom domain to a site. Point DNS at the server and add a certificate afterwards; the add-domain-and-ssl skill has the order.',
+  },
+  {
+    name: 'get_domain_dns_instructions',
+    op: 'organizations.servers.sites.domains.configurations',
+    title: 'Get DNS instructions for domain',
+    description: 'Get the DNS records the user must create for a domain, including the CNAME that Let\'s Encrypt DNS-01 verification needs.',
+  },
+  {
+    name: 'domain_action',
+    op: 'organizations.servers.sites.domains.actions.store',
+    title: 'Enable, disable or promote domain',
+    description: 'Enable or disable a domain, or mark it as the site\'s primary domain. Changing the primary domain renames the site directory on the server.',
+  },
+  {
+    name: 'list_domain_certificates',
+    op: 'organizations.servers.sites.domains.certificates.index',
+    title: 'List domain certificates',
+    description: 'List the certificates on a domain with their type, status and which one is active.',
+  },
+  {
+    name: 'create_certificate',
+    op: 'organizations.servers.sites.domains.certificates.store',
+    title: 'Add certificate to domain',
+    description:
+      'Add a certificate to a domain. For a free certificate use type "letsencrypt" and set letsencrypt.verification_method: "dns-01" works for wildcards and proxied domains but needs a CNAME first; "http-01" needs the domain already resolving to the server on port 80.',
+    omit: ['existing'],
+  },
+
+  // Deployments
+  {
+    name: 'list_deployments',
+    op: 'organizations.servers.sites.deployments.index',
+    title: 'List deployments',
+    description: 'List a site\'s deployments, newest first, with status, commit and timing.',
+    defaultQuery: { sort: '-created_at' },
+  },
+  {
+    name: 'get_deployment',
+    op: 'organizations.servers.sites.deployments.show',
+    title: 'Get deployment',
+    description: 'Get one deployment\'s status, commit and timing.',
+  },
+  {
+    name: 'get_deployment_log',
+    op: 'organizations.servers.sites.deployments.log.show',
+    title: 'Get deployment log',
+    description: 'Read the output of a deployment. The cause of a failure is usually near the end.',
+    text: true,
+  },
+  {
+    name: 'get_deployment_script',
+    op: 'organizations.servers.sites.deployments.script.show',
+    title: 'Get deployment script',
+    description: 'Read the script Forge runs on each deployment.',
+    text: true,
+  },
+  {
+    name: 'update_deployment_script',
+    op: 'organizations.servers.sites.deployments.script.update',
+    title: 'Update deployment script',
+    description:
+      'Replace a site\'s deployment script. Read it first. On zero-downtime sites keep the $CREATE_RELEASE(), $ACTIVATE_RELEASE() and $RESTART_QUEUES() macros, or deployments stop working.',
+  },
+  {
+    name: 'reset_deployment_status',
+    op: 'organizations.servers.sites.deployments.status.destroy',
+    title: 'Reset stuck deployment status',
+    description: 'Reset a site\'s deployment state when it is stuck on "deploying" and no deployment is running.',
+  },
+
+  // Commands
+  {
+    name: 'get_command_output',
+    op: 'organizations.servers.sites.commands.output.show',
+    title: 'Get command output',
+    description: 'Read the output of a command that was run on a site. run_command returns the command ID.',
+    text: true,
+  },
+
+  // Databases and backups
+  {
+    name: 'list_databases',
+    op: 'organizations.servers.database.schemas.index',
+    title: 'List databases',
+    description: 'List the databases on a server.',
+  },
+  {
+    name: 'create_database',
+    op: 'organizations.servers.database.schemas.store',
+    title: 'Create database',
+    description: 'Create a database on a server, optionally with a new user. Have the user choose the password; never invent one silently.',
+  },
+  {
+    name: 'delete_database',
+    op: 'organizations.servers.database.schemas.destroy',
+    title: 'Delete database',
+    description: 'Drop a database and all of its data from a server.',
+  },
+  {
+    name: 'list_database_users',
+    op: 'organizations.servers.database.users.index',
+    title: 'List database users',
+    description: 'List the database users on a server and the databases each can access.',
+  },
+  {
+    name: 'create_database_user',
+    op: 'organizations.servers.database.users.store',
+    title: 'Create database user',
+    description: 'Create a database user and grant it access to databases on the server.',
+  },
+  {
+    name: 'list_backup_configurations',
+    op: 'organizations.servers.database.backups.index',
+    title: 'List backup configurations',
+    description: 'List a server\'s database backup configurations: schedule, storage, retention and which databases each covers.',
+  },
+  {
+    name: 'list_backups',
+    op: 'organizations.servers.database.backups.instances.index',
+    title: 'List backups',
+    description: 'List the backups taken under one backup configuration, with status and size.',
+  },
+  {
+    name: 'run_backup',
+    op: 'organizations.servers.database.backups.instances.store',
+    title: 'Run backup now',
+    description: 'Take a backup now under an existing backup configuration. Worth doing before a risky migration.',
+  },
+  {
+    name: 'restore_backup',
+    op: 'organizations.servers.database.backups.instances.restores.store',
+    title: 'Restore backup',
+    description: 'Restore a backup into a database, overwriting what the database holds now.',
+  },
+
+  // Background processes and scheduled jobs
+  {
+    name: 'list_background_processes',
+    op: 'organizations.servers.background-processes.index',
+    title: 'List background processes',
+    description: 'List the Supervisor-managed background processes on a server, such as queue workers, with their status.',
+  },
+  {
+    name: 'create_background_process',
+    op: 'organizations.servers.background-processes.store',
+    title: 'Create background process',
+    description: 'Create a Supervisor-managed background process, for example a queue worker. Pass site_id to tie it to a site.',
+  },
+  {
+    name: 'background_process_action',
+    op: 'organizations.servers.background-processes.actions.store',
+    title: 'Restart, stop or start background process',
+    description: 'Restart, stop or start a background process, or empty its log.',
+  },
+  {
+    name: 'get_background_process_log',
+    op: 'organizations.servers.background-processes.log.show',
+    title: 'Get background process log',
+    description: 'Read a background process\'s log, for example to see why a queue worker keeps exiting.',
+    text: true,
+  },
+  {
+    name: 'list_scheduled_jobs',
+    op: 'organizations.servers.scheduled-jobs.index',
+    title: 'List scheduled jobs',
+    description: 'List the cron jobs Forge manages on a server.',
+  },
+  {
+    name: 'create_scheduled_job',
+    op: 'organizations.servers.scheduled-jobs.store',
+    title: 'Create scheduled job',
+    description: 'Create a cron job on a server. For a Laravel site\'s scheduler, enable_integration with "laravel-scheduler" is simpler.',
+  },
+
+  // Network
+  {
+    name: 'list_firewall_rules',
+    op: 'organizations.servers.firewall-rules.index',
+    title: 'List firewall rules',
+    description: 'List a server\'s firewall rules.',
+  },
+  {
+    name: 'create_firewall_rule',
+    op: 'organizations.servers.firewall-rules.store',
+    title: 'Create firewall rule',
+    description: 'Add a firewall rule to a server. Opening a port to every address exposes that service to the internet, so check the scope with the user.',
+  },
+
+];
+
+export function curatedTools(registry: Registry): ToolDef[] {
+  return SPECS.map((spec) => operationTool(registry, spec));
+}

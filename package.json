@@ -1,0 +1,46 @@
+{
+  "name": "@taylormaguire/forge-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for Laravel Forge. Lets AI agents manage servers, sites, deployments, databases and logs through the Forge API.",
+  "license": "UNLICENSED",
+  "author": "Taylor Maguire",
+  "type": "module",
+  "bin": {
+    "forge-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taylormaguire/forge-mcp.git"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "laravel",
+    "forge",
+    "laravel-forge",
+    "deployment"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "prepare": "npm run build",
+    "sync-spec": "node scripts/sync-spec.mjs && node scripts/build-registry.mjs",
+    "build-registry": "node scripts/build-registry.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "tools": "npm run build && node scripts/list-tools.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}
