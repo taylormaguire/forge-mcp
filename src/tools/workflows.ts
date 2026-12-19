@@ -117,18 +117,16 @@ const getServerOverview: ToolDef = {
   idempotent: true,
   handler: async (args, { forge }) => {
     const path = serverPath(args);
-    const server = await forge.execute('organizations.servers.show', { path });
-    return {
-      server,
-      sites: await forge.tryExecute('organizations.servers.sites.index', { path, query: { 'page[size]': 100 } }),
-      php_versions: await forge.tryExecute('organizations.servers.php.versions.index', { path }),
-      background_processes: await forge.tryExecute('organizations.servers.background-processes.index', { path }),
-      monitors: await forge.tryExecute('organizations.servers.monitors.index', { path }),
-      recent_events: await forge.tryExecute('organizations.servers.events.index', {
-        path,
-        query: { 'page[size]': 10, sort: '-created_at' },
-      }),
-    };
+    // The reads are independent, so they run together; only the server itself is required.
+    const [server, sites, php_versions, background_processes, monitors, recent_events] = await Promise.all([
+      forge.execute('organizations.servers.show', { path }),
+      forge.tryExecute('organizations.servers.sites.index', { path, query: { 'page[size]': 100 } }),
+      forge.tryExecute('organizations.servers.php.versions.index', { path }),
+      forge.tryExecute('organizations.servers.background-processes.index', { path }),
+      forge.tryExecute('organizations.servers.monitors.index', { path }),
+      forge.tryExecute('organizations.servers.events.index', { path, query: { 'page[size]': 10, sort: '-created_at' } }),
+    ]);
+    return { server, sites, php_versions, background_processes, monitors, recent_events };
   },
 };
 
@@ -151,15 +149,16 @@ const diagnoseSite: ToolDef = {
   handler: async (args, { forge }) => {
     const path = sitePath(args);
     const maxLines = typeof args.lines === 'number' ? args.lines : 60;
-    const site = (await forge.execute('organizations.sites.show', {
-      path: { organization: args.organization, site: args.site_id },
-    })) as Dict;
+    // Everything but the failed deployment's log is independent, so it is read together.
+    const [shown, deployments, application_log, nginx_error_log, domains] = await Promise.all([
+      forge.execute('organizations.sites.show', { path: { organization: args.organization, site: args.site_id } }),
+      forge.tryExecute('organizations.servers.sites.deployments.index', { path, query: { 'page[size]': 5, sort: '-created_at' } }),
+      forge.tryExecute('organizations.servers.sites.logs.application.show', { path, maxLines }),
+      forge.tryExecute('organizations.servers.sites.logs.nginx-error.show', { path, maxLines }),
+      forge.tryExecute('organizations.servers.sites.domains.index', { path }),
+    ]);
+    const site = shown as Dict;
     delete site.included;
-
-    const deployments = await forge.tryExecute('organizations.servers.sites.deployments.index', {
-      path,
-      query: { 'page[size]': 5, sort: '-created_at' },
-    });
     const latest = items(deployments)[0];
     const latestFailed = latest !== undefined && ['failed', 'failed-build'].includes(String(latest.status));
 
@@ -170,9 +169,8 @@ const diagnoseSite: ToolDef = {
         maxLines: Math.max(maxLines, 120),
       });
     }
-    result.application_log = await forge.tryExecute('organizations.servers.sites.logs.application.show', { path, maxLines });
-    result.nginx_error_log = await forge.tryExecute('organizations.servers.sites.logs.nginx-error.show', { path, maxLines });
-    const domains = await forge.tryExecute('organizations.servers.sites.domains.index', { path });
+    result.application_log = application_log;
+    result.nginx_error_log = nginx_error_log;
     result.domains = domains;
 
     const findings: string[] = [];

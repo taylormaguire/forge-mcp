@@ -22,8 +22,9 @@ export interface Organization {
 export const DEFAULT_MAX_LINES = 200;
 
 export class Forge {
-  private organizations: Organization[] | undefined;
-  private readonly siteServers = new Map<string, number>();
+  // Promises, so calls made at the same time share one lookup. A failed lookup is dropped and tried again.
+  private organizations: Promise<Organization[]> | undefined;
+  private readonly siteServers = new Map<string, Promise<number>>();
 
   constructor(
     readonly config: Config,
@@ -36,25 +37,30 @@ export class Forge {
     return (await this.allOrganizations()).filter((org) => accessForOrg(this.config, org.slug) !== 'none');
   }
 
-  private async allOrganizations(): Promise<Organization[]> {
+  private allOrganizations(): Promise<Organization[]> {
     if (!this.organizations) {
-      const found: Organization[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; page < 10; page += 1) {
-        const query: Record<string, string> = { 'page[size]': '100' };
-        if (cursor) query['page[cursor]'] = cursor;
-        const { data } = await this.client.request('GET', '/orgs', { query });
-        const body = data as { data?: { attributes?: { slug?: string; name?: string } }[]; meta?: { next_cursor?: string | null } };
-        for (const item of body.data ?? []) {
-          const slug = item.attributes?.slug;
-          if (slug) found.push({ slug, name: item.attributes?.name ?? slug });
-        }
-        cursor = body.meta?.next_cursor ?? undefined;
-        if (!cursor) break;
-      }
-      this.organizations = found;
+      this.organizations = this.fetchOrganizations();
+      this.organizations.catch(() => (this.organizations = undefined));
     }
     return this.organizations;
+  }
+
+  private async fetchOrganizations(): Promise<Organization[]> {
+    const found: Organization[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      const query: Record<string, string> = { 'page[size]': '100' };
+      if (cursor) query['page[cursor]'] = cursor;
+      const { data } = await this.client.request('GET', '/orgs', { query });
+      const body = data as { data?: { attributes?: { slug?: string; name?: string } }[]; meta?: { next_cursor?: string | null } };
+      for (const item of body.data ?? []) {
+        const slug = item.attributes?.slug;
+        if (slug) found.push({ slug, name: item.attributes?.name ?? slug });
+      }
+      cursor = body.meta?.next_cursor ?? undefined;
+      if (!cursor) break;
+    }
+    return found;
   }
 
   async resolveOrganization(requested: unknown): Promise<string> {
@@ -80,16 +86,21 @@ export class Forge {
   }
 
   /** Finds the server a site lives on, so site tools only need the site ID. */
-  async resolveServerForSite(org: string, siteId: number): Promise<number> {
+  resolveServerForSite(org: string, siteId: number): Promise<number> {
     const cacheKey = `${org}/${siteId}`;
-    const cached = this.siteServers.get(cacheKey);
-    if (cached !== undefined) return cached;
+    let server = this.siteServers.get(cacheKey);
+    if (!server) {
+      server = this.lookUpServerForSite(org, siteId);
+      this.siteServers.set(cacheKey, server);
+      server.catch(() => this.siteServers.delete(cacheKey));
+    }
+    return server;
+  }
 
+  private async lookUpServerForSite(org: string, siteId: number): Promise<number> {
     const remember = (serverId: unknown): number | undefined => {
       const id = Number(serverId);
-      if (!Number.isInteger(id) || id <= 0) return undefined;
-      this.siteServers.set(cacheKey, id);
-      return id;
+      return Number.isInteger(id) && id > 0 ? id : undefined;
     };
     const fromResource = (resource: unknown): number | undefined => {
       const site = resource as {
