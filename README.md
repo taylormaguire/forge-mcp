@@ -230,7 +230,7 @@ Logs and command output are not masked. If your application logs secrets, an age
 
 **`read-write` access includes `run_command`, which runs any shell command on the server as the site's user.** A command can print `.env`, delete files or drop tables, so masking and the `full` access rule do not limit what it does. Where that matters, use `read-only`, or `FORGE_ORG_ACCESS` to give `read-write` only to organizations you trust the agent with.
 
-To report a security problem in Forge MCP, use [GitHub's private vulnerability reporting](https://github.com/taylormaguire/forge-mcp/security/advisories/new) rather than a public issue. Problems in Forge itself go to Laravel.
+To report a security problem in Forge MCP, see [SECURITY.md](SECURITY.md) and use [GitHub's private vulnerability reporting](https://github.com/taylormaguire/forge-mcp/security/advisories/new) rather than a public issue. Problems in Forge itself go to Laravel.
 
 ## Configuration
 
@@ -458,7 +458,7 @@ Set `version` in `package.json`, commit it, and publish a GitHub release tagged 
 
 ## Contributing
 
-Issues and pull requests are welcome. Run `npm test` before opening a pull request; it also fails if the tool reference above needs regenerating with `npm run readme`.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) before getting started, and run `npm test` before opening a pull request; it also fails if the tool reference above needs regenerating with `npm run readme`.
 
 ## Credits and trademarks
 
