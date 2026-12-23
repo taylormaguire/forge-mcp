@@ -15,8 +15,6 @@ Its design follows Laravel's own [Laravel Cloud MCP server](https://laravel.com/
 
 ## Connecting your agent
 
-> The npm package is not published yet. Until it is, use [Run from source](#run-from-source) and replace `npx -y @taylormaguire/forge-mcp` below with `node /path/to/forge-mcp/dist/index.js`.
-
 Requires Node.js 20 or newer.
 
 ### 1. Save a Forge API token
