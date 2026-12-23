@@ -1,6 +1,6 @@
 {
   "name": "@taylormaguire/forge-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unofficial MCP server for Laravel Forge, not affiliated with Laravel. Lets AI agents manage servers, sites, deployments, databases and logs through the Forge API.",
   "license": "MIT",
   "author": "Taylor Maguire",
