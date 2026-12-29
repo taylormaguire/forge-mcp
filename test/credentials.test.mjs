@@ -238,6 +238,9 @@ describe('finding the token', () => {
   test('a value that cannot be a token is refused whatever it came from', async () => {
     const store = memoryStore({ [FORGE]: 'two words' });
     await assert.rejects(new TokenProvider(config(), store).get(), /the test keychain cannot be used/);
+
+    const hugeStore = memoryStore({ [FORGE]: 'x'.repeat(5000) });
+    await assert.rejects(new TokenProvider(config(), hugeStore).get(), /too long/);
   });
 });
 
@@ -317,11 +320,30 @@ describe('login, logout and status', () => {
 });
 
 describe('transport and process hardening', () => {
-  test('FORGE_API_URL enforces https (except loopback), rejects credentials/query/fragment, and normalizes origin', () => {
+  test('FORGE_API_URL enforces https and host allowlist (except loopback), rejects credentials/query/fragment, and normalizes origin', () => {
     assert.equal(loadConfig({ FORGE_API_URL: 'HTTPS://FORGE.LARAVEL.COM/api///' }, 'test').apiUrl, 'https://forge.laravel.com/api');
     assert.equal(loadConfig({ FORGE_API_URL: 'http://127.0.0.1:8080/' }, 'test').apiUrl, 'http://127.0.0.1:8080');
+    assert.equal(
+      loadConfig({ FORGE_API_URL: 'https://proxy.example/api', FORGE_ALLOW_CUSTOM_API_URL: 'true' }, 'test').apiUrl,
+      'https://proxy.example/api',
+    );
+    assert.equal(loadConfig({}, 'test').accessLevel, 'read-only');
+    assert.equal(loadConfig({}, 'test').allowCommands, false);
+    assert.equal(loadConfig({ FORGE_ACCESS_LEVEL: 'read-write' }, 'test').allowCommands, false);
+    assert.equal(loadConfig({ FORGE_ACCESS_LEVEL: 'read-write', FORGE_ALLOW_COMMANDS: 'true' }, 'test').allowCommands, true);
+    assert.equal(loadConfig({ FORGE_ACCESS_LEVEL: 'full' }, 'test').allowCommands, true);
+    assert.equal(loadConfig({ FORGE_ACCESS_LEVEL: 'full', FORGE_ALLOW_COMMANDS: 'false' }, 'test').allowCommands, false);
+    assert.deepEqual([...loadConfig({ FORGE_ALLOWED_SERVERS: '1, 2' }, 'test').allowedServers], [1, 2]);
+    assert.deepEqual([...loadConfig({ FORGE_ALLOWED_SITES: '10,20' }, 'test').allowedSites], [10, 20]);
+    assert.throws(() => loadConfig({ FORGE_ALLOWED_SERVERS: 'abc' }, 'test'), ConfigError);
+    assert.throws(() => loadConfig({ FORGE_ALLOWED_SITES: '0' }, 'test'), ConfigError);
+    assert.equal(loadConfig({}, 'test').maxWritesPerMinute, 30);
+    assert.equal(loadConfig({ FORGE_MAX_WRITES_PER_MINUTE: '0' }, 'test').maxWritesPerMinute, 0);
+    assert.throws(() => loadConfig({ FORGE_MAX_WRITES_PER_MINUTE: '-1' }, 'test'), ConfigError);
     for (const bad of [
       'http://forge.laravel.com/api',
+      'https://forge.laravel.com:8443/api',
+      'https://attacker.example/api',
       'https://user:pass@forge.laravel.com/api',
       'https://forge.laravel.com/api?foo=bar',
       'https://forge.laravel.com/api#frag',
@@ -331,8 +353,8 @@ describe('transport and process hardening', () => {
     }
   });
 
-  test('ForgeClient disables redirects, checks origin/path, and caps oversized responses', async () => {
-    const cfg = loadConfig({ FORGE_API_TOKEN: 'tok', FORGE_API_URL: 'https://forge.laravel.com/api' }, 'test');
+  test('ForgeClient disables redirects, checks origin/base-path/query, redacts tokens in errors, and caps oversized responses', async () => {
+    const cfg = loadConfig({ FORGE_API_TOKEN: 'super-secret-tok', FORGE_API_URL: 'https://forge.laravel.com/api' }, 'test');
     let seenInit;
     const okClient = new ForgeClient(
       cfg,
@@ -347,6 +369,24 @@ describe('transport and process hardening', () => {
     assert.equal(seenInit.redirect, 'error');
 
     await assert.rejects(okClient.request('GET', 'https://evil.example/steal'), /non-relative path/);
+    await assert.rejects(okClient.request('GET', '/../profile/api'), /outside the configured Forge API base URL/);
+    await assert.rejects(okClient.request('GET', '/me?injected=1'), /query string or fragment/);
+
+    const echoingError = new ForgeClient(
+      cfg,
+      undefined,
+      async () => new Response(JSON.stringify({ message: 'Bad header Bearer super-secret-tok \u{E0041}\u202Ehidden' }), { status: 500 }),
+      1024,
+    );
+    await assert.rejects(
+      echoingError.request('GET', '/me'),
+      (err) =>
+        err instanceof ForgeApiError &&
+        !err.message.includes('super-secret-tok') &&
+        err.message.includes('[redacted]') &&
+        !err.message.includes('\u{E0041}') &&
+        !err.message.includes('\u202E'),
+    );
 
     const hugeHeader = new ForgeClient(
       cfg,
@@ -365,11 +405,22 @@ describe('transport and process hardening', () => {
     await assert.rejects(hugeStream.request('GET', '/me'), (err) => err instanceof ForgeApiError && /larger than/.test(err.message));
   });
 
-  test('runProcess caps oversized stdout', async () => {
+  test('runProcess caps oversized stdout and strips FORGE_API_TOKEN from child environment', async () => {
     const result = await runProcess(process.execPath, ['-e', "process.stdout.write('x'.repeat(100_000))"]);
     assert.equal(result.code, null);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /64 KB/);
+
+    const previous = process.env.FORGE_API_TOKEN;
+    process.env.FORGE_API_TOKEN = 'should-not-leak-to-child';
+    try {
+      const envCheck = await runProcess(process.execPath, ['-e', 'process.stdout.write(String(process.env.FORGE_API_TOKEN ?? "unset"))']);
+      assert.equal(envCheck.code, 0);
+      assert.equal(envCheck.stdout, 'unset');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_API_TOKEN;
+      else process.env.FORGE_API_TOKEN = previous;
+    }
   });
 
   test('Forge clears cached organizations when a 401 rotates the token', async () => {

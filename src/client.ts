@@ -1,4 +1,5 @@
 import type { Config } from './config.js';
+import { sanitizeUntrustedText } from './format.js';
 import { TokenError, TokenProvider, type ResolvedToken, type TokenSource } from './token.js';
 
 export interface RateLimit {
@@ -31,6 +32,11 @@ export class ForgeApiError extends Error {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_RATE_LIMIT_WAIT_MS = 20_000;
 export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+function redactToken(text: string, token: string): string {
+  if (!token) return text;
+  return text.split(token).join('[redacted]');
+}
 
 async function readResponseText(response: Response, maxBytes: number): Promise<string> {
   const declared = Number(response.headers.get('content-length'));
@@ -82,8 +88,12 @@ export class ForgeClient {
     }
     const baseUrl = new URL(this.config.apiUrl);
     const url = new URL(this.config.apiUrl + path);
-    if (url.origin !== baseUrl.origin) {
-      throw new ForgeApiError(0, 'Refused to send the Forge API token to a different origin.');
+    const basePath = baseUrl.pathname.replace(/\/+$/, '');
+    if (url.origin !== baseUrl.origin || (basePath !== '' && url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`))) {
+      throw new ForgeApiError(0, 'Refused to send the Forge API token outside the configured Forge API base URL.');
+    }
+    if (url.search !== '' || url.hash !== '') {
+      throw new ForgeApiError(0, 'Refused to request a path containing a query string or fragment.');
     }
     for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
 
@@ -103,7 +113,7 @@ export class ForgeClient {
           headers: {
             Authorization: `Bearer ${auth.token}`,
             Accept: 'application/json',
-            'Content-Type': 'application/json',
+            ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
             'User-Agent': this.config.userAgent,
           },
           body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -112,7 +122,7 @@ export class ForgeClient {
       } catch (error) {
         // Only reads are safe to repeat: a write may have reached Forge before the connection failed.
         if (method === 'GET' && attempt < 2) continue;
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = redactToken(error instanceof Error ? error.message : String(error), auth.token);
         throw new ForgeApiError(0, `Could not reach the Forge API (${reason}).`);
       }
 
@@ -156,7 +166,7 @@ export class ForgeClient {
         }
       }
 
-      if (!response.ok) throw this.toError(response.status, data, auth.source);
+      if (!response.ok) throw this.toError(response.status, data, auth.source, auth.token);
       return { status: response.status, data };
     }
   }
@@ -204,7 +214,7 @@ export class ForgeClient {
     return 5000;
   }
 
-  private toError(status: number, data: unknown, source: TokenSource): ForgeApiError {
+  private toError(status: number, data: unknown, source: TokenSource, token: string): ForgeApiError {
     const body = (typeof data === 'object' && data !== null ? data : {}) as {
       message?: unknown;
       errors?: unknown;
@@ -229,6 +239,7 @@ export class ForgeClient {
     // Laravel's 422 message only restates the first field error, so the field list replaces it.
     if (detail && !(status === 422 && fields)) parts.push(detail);
     if (fields) parts.push(fields);
-    return new ForgeApiError(status, parts.join(' '), fieldErrors);
+    const cleaned = sanitizeUntrustedText(redactToken(parts.join(' '), token)).text.slice(0, 2000);
+    return new ForgeApiError(status, cleaned, fieldErrors);
   }
 }

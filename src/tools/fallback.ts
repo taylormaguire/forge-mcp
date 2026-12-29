@@ -1,6 +1,6 @@
 // Reach for the whole Forge API: find an operation, read its parameters, call it.
 import { ToolError, type Forge } from '../forge.js';
-import { requiredAccess, type Operation } from '../registry.js';
+import { hasConditionalFullAccess, requiredAccess, type Operation } from '../registry.js';
 import { CONFIRM_ARG, LINES_ARG, type ToolDef } from './types.js';
 
 type Dict = Record<string, unknown>;
@@ -87,7 +87,11 @@ export function fallbackTools(forge: Forge, curatedByOperation: Map<string, stri
         body: op.body ? { content_type: op.body.contentType, schema: op.body.schema } : null,
         returns: op.returns,
         ...(tool ? { dedicated_tool: `${tool} does this with simpler arguments.` } : {}),
-        ...(requiredAccess(op) === 'full' ? { confirm: 'Irreversible. call_api_write needs confirm: true after the user agrees.' } : {}),
+        ...(requiredAccess(op) === 'full'
+          ? { confirm: 'Irreversible. call_api_write needs confirm: true after the user agrees.' }
+          : hasConditionalFullAccess(op)
+            ? { confirm: 'Escalates to full access + confirm: true when targeting root, clearing logs, or running a recipe.' }
+            : {}),
       };
     },
   };
@@ -141,10 +145,34 @@ export function fallbackTools(forge: Forge, curatedByOperation: Map<string, stri
         if (stray.length > 0) {
           throw new ToolError(`${op.id} has no path parameter ${stray.map((n) => `"${n}"`).join(', ')}. Its path is ${op.path}.`);
         }
+        const query = args.query as Dict | undefined;
+        if (query) {
+          const knownQuery = new Set(op.query.map((q) => q.name));
+          const strayQuery = Object.keys(query).filter((param) => !knownQuery.has(param));
+          if (strayQuery.length > 0) {
+            const allowed = knownQuery.size > 0 ? ` It takes: ${[...knownQuery].join(', ')}.` : ' It takes no query parameters.';
+            throw new ToolError(`${op.id} has no query parameter ${strayQuery.map((n) => `"${n}"`).join(', ')}.${allowed}`);
+          }
+        }
+        const body = args.body as Dict | undefined;
+        if (kind === 'write' && body && Object.keys(body).length > 0) {
+          if (!op.body) {
+            throw new ToolError(`${op.id} does not accept a request body.`);
+          }
+          if (op.body.schema?.properties) {
+            const knownBody = new Set(Object.keys(op.body.schema.properties));
+            const strayBody = Object.keys(body).filter((field) => !knownBody.has(field));
+            if (strayBody.length > 0) {
+              throw new ToolError(
+                `${op.id} does not accept body field ${strayBody.map((n) => `"${n}"`).join(', ')}. Check describe_api_operation for valid fields.`,
+              );
+            }
+          }
+        }
         return forge.execute(op.id, {
           path: pathParams,
-          query: args.query as Dict | undefined,
-          body: args.body as Dict | undefined,
+          query,
+          body,
           confirm: args.confirm === true,
           maxLines: typeof args.lines === 'number' ? args.lines : undefined,
         });

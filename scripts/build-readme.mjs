@@ -71,7 +71,10 @@ function summary(description) {
 }
 
 function access(tool) {
-  return tool.destructive ? `${tool.access}, destructive` : tool.access;
+  const parts = [tool.access];
+  if (tool.destructive) parts.push('destructive');
+  if (tool.requiresCommands) parts.push('requires `FORGE_ALLOW_COMMANDS`');
+  return parts.join(', ');
 }
 
 const sections = Object.entries(GROUPS).map(([group, names]) => [

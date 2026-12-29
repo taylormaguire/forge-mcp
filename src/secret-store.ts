@@ -66,9 +66,13 @@ export const runProcess: Runner = (file, args, options = {}) =>
     };
 
     const detached = options.shell === true && process.platform !== 'win32';
+    const childEnv = { ...process.env };
+    delete childEnv.FORGE_API_TOKEN;
+    if (options.shell !== true) delete childEnv.NODE_OPTIONS;
     const child = spawn(file, args, {
       shell: options.shell === true,
       detached,
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

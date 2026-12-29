@@ -2,6 +2,7 @@
 // package is the MCP server, which is started by a client and never sees a terminal.
 import { ForgeApiError, ForgeClient } from './client.js';
 import type { Config } from './config.js';
+import { sanitizeUntrustedText } from './format.js';
 import { SecretStoreError, systemSecretStore, type SecretStore } from './secret-store.js';
 import { TokenError, TokenProvider, loginCommand, tokenProblem } from './token.js';
 
@@ -48,12 +49,21 @@ function readHidden(prompt: string): Promise<string> {
   });
 }
 
+const MAX_STDIN_TOKEN_BYTES = 16 * 1024;
+
 // The token is never taken as a command-line argument: that would leave it in the shell history
 // and show it in the process list.
 async function readTokenFromStdin(): Promise<string> {
   if (process.stdin.isTTY) return readHidden('Paste your Forge API token and press Enter (it will not be shown): ');
   let text = '';
-  for await (const chunk of process.stdin.setEncoding('utf8')) text += chunk;
+  let bytes = 0;
+  for await (const chunk of process.stdin.setEncoding('utf8')) {
+    bytes += Buffer.byteLength(chunk, 'utf8');
+    if (bytes > MAX_STDIN_TOKEN_BYTES) {
+      throw new TokenError('Input is too large to be a Forge API token.');
+    }
+    text += chunk;
+  }
   return text;
 }
 
@@ -80,8 +90,9 @@ async function login(config: Config, store: SecretStore | null, options: Require
   out('Checking the token with Forge...');
   try {
     const { data } = await client.request('GET', '/me');
-    const name = (data as { data?: { attributes?: { name?: unknown } } } | null)?.data?.attributes?.name;
-    out(typeof name === 'string' && name !== '' ? `Forge accepted the token. It belongs to ${name}.` : 'Forge accepted the token.');
+    const rawName = (data as { data?: { attributes?: { name?: unknown } } } | null)?.data?.attributes?.name;
+    const name = typeof rawName === 'string' ? sanitizeUntrustedText(rawName).text.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
+    out(name !== '' ? `Forge accepted the token. It belongs to ${name}.` : 'Forge accepted the token.');
   } catch (error) {
     if (!(error instanceof ForgeApiError)) throw error;
     if (error.status === 401) {

@@ -21,9 +21,15 @@ function lookup(ref) {
   return node;
 }
 
+const STEALTH_UNICODE = /[\u{E0000}-\u{E007F}\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\u061C\uFEFF]/gu;
+const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const MAX_DESCRIPTION_CHARS = 1000;
+
 function cleanText(text) {
   if (typeof text !== 'string') return undefined;
   const cleaned = text
+    .replace(STEALTH_UNICODE, '')
+    .replace(ANSI_ESCAPE, '')
     .replace(/Processing mode:\s*<small><code>\w+<\/code><\/small>/g, '')
     .replace(/^\s*\|\s*\|\s*$/gm, '')
     .replace(/^\s*\|[-| ]+\|\s*$/gm, '')
@@ -33,7 +39,8 @@ function cleanText(text) {
     .replace(/[ \t]+/g, ' ')
     .replace(/\s*\n\s*/g, ' ')
     .trim()
-    .replace(/;$/, '');
+    .replace(/;$/, '')
+    .slice(0, MAX_DESCRIPTION_CHARS);
   return cleaned === '' ? undefined : cleaned;
 }
 

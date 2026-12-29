@@ -18,11 +18,11 @@ Remove all real Forge API tokens, passwords, private keys, deploy hook URLs, and
 
 ### In scope
 
-- Bypassing `FORGE_ACCESS_LEVEL`, `FORGE_ORG_ACCESS`, or `confirm: true` requirements
-- Secret-masking bypasses in `.env` reads/writes or structured API responses
-- Token leakage through CLI commands, keychain/keyring handling, logs, error messages, or HTTP requests (e.g., sending tokens to unintended hosts)
-- Path traversal, argument injection, or command injection in MCP tool handlers or secret-store wrappers
-- Supply-chain or workflow security issues in this repository
+- Bypassing `FORGE_ACCESS_LEVEL`, `FORGE_ORG_ACCESS`, `FORGE_ALLOW_COMMANDS`, `FORGE_ALLOWED_SERVERS`, `FORGE_ALLOWED_SITES`, `FORGE_TAINT_GUARD`, `FORGE_MAX_WRITES_PER_MINUTE`, or `confirm: true` requirements
+- Secret-masking or credential-scrubbing bypasses in `.env` reads/writes, logs, configs, scripts, or structured API responses
+- Token leakage through CLI commands, keychain/keyring handling, audit logs, error messages, child process environments, or HTTP requests (e.g., sending tokens to unintended hosts)
+- Path traversal, argument injection, HTTP method spoofing, prototype pollution, or command injection in MCP tool handlers or secret-store wrappers
+- Supply-chain, OpenAPI spec sanitization, or workflow security issues in this repository
 
 ### Out of scope
 

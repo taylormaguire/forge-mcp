@@ -41,6 +41,11 @@ describe('maskEnv', () => {
     assert.ok(!masked.includes('SECRET_LINE_UNMASKED'));
     assert.equal(masked, 'SINGLE=[masked]\nAPP_ENV=production\n');
   });
+
+  test('commented-out secret assignments are masked while plain comments stay readable', () => {
+    const masked = maskEnv('# Database\n# DB_PASSWORD=hunter2\n# APP_ENV=staging\n');
+    assert.equal(masked, '# Database\n# DB_PASSWORD=[masked]\n# APP_ENV=staging\n');
+  });
 });
 
 describe('applyEnvChanges', () => {
@@ -78,6 +83,10 @@ describe('applyEnvChanges', () => {
     assert.equal(dup.content, "API_KEY='new`id`'\n\nBOTH=\"a'b\\`id\\`\"\n");
     assert.deepEqual(dup.updated, ['API_KEY']);
     assert.deepEqual(dup.added, ['BOTH']);
+  });
+
+  test('unterminated quoted values are refused instead of dropping subsequent lines', () => {
+    assert.throws(() => applyEnvChanges('BROKEN="unclosed\nAPP_KEY=secret\n', { APP_ENV: 'production' }, []), /unterminated/);
   });
 });
 
@@ -120,6 +129,8 @@ describe('shapeResponse', () => {
             encryption_key: 'enc123',
             signing_key: 'sig123',
             dsn: 'mysql://forge:hunter2@127.0.0.1/app',
+            redis_dsn: 'redis://:redispass@127.0.0.1:6379',
+            git_url: 'https://ghp_secrettoken@github.com/acme/app.git',
             credential_id: 4,
             private_key: null,
           },
@@ -135,10 +146,136 @@ describe('shapeResponse', () => {
     assert.equal(shaped.encryption_key, '[masked]');
     assert.equal(shaped.signing_key, '[masked]');
     assert.equal(shaped.dsn, '[masked]');
+    assert.equal(shaped.redis_dsn, '[masked]');
+    assert.equal(shaped.git_url, '[masked]');
     assert.equal(shaped.credential_id, 4);
     assert.equal(shaped.private_key, null);
     assert.deepEqual(shaped.included, [{ password: '[masked]', api_token: '[masked]' }]);
-    assert.equal(masked.count, 9);
+    assert.equal(masked.count, 11);
+  });
+
+  test('inline credentials and secrets in config/script text are redacted and untrusted resources are tagged', () => {
+    const masked = { count: 0 };
+    const sup = shapeResponse(
+      {
+        data: {
+          id: '1',
+          type: 'backgroundProcesses',
+          attributes: {
+            config: 'command=curl https://ghp_abc@github.com/org/repo\nenvironment=STRIPE_SECRET="sk_live_1"\n',
+          },
+        },
+      },
+      { revealFields: false, revealEnv: false, maxLines: 50, masked },
+    );
+    assert.ok(!sup.config.includes('ghp_abc'));
+    assert.ok(!sup.config.includes('sk_live_1'));
+    assert.match(sup.config, /https:\/\/\[masked\]@github\.com/);
+    assert.match(sup.config, /environment=\[masked\]/);
+    assert.equal(masked.count, 2);
+
+    const fpm = shapeResponse(
+      {
+        data: {
+          id: '1',
+          type: 'phpPoolConfigurations',
+          attributes: {
+            config: 'env[APP_ENV] = production\nenv[DB_PASSWORD] = hunter2\n',
+          },
+        },
+      },
+      { revealFields: false, revealEnv: false, maxLines: 50 },
+    );
+    assert.match(fpm.config, /env\[APP_ENV\] = production/);
+    assert.match(fpm.config, /env\[DB_PASSWORD\] = \[masked\]/);
+    assert.ok(!fpm.config.includes('hunter2'));
+
+    const dep = shapeResponse(
+      {
+        data: {
+          id: '1',
+          type: 'deployments',
+          attributes: { status: 'finished', commit_message: 'fix\u{E0049}\u202Ebug' },
+        },
+      },
+      { revealFields: false, revealEnv: false, maxLines: 50 },
+    );
+    assert.equal(dep.commit_message, 'fixbug');
+    assert.match(dep.note, /stripped hidden Unicode control characters/);
+    assert.match(dep.note, /untrusted server output/);
+
+    // Construct synthetic provider-shaped tokens dynamically so repository secret scanners do not flag test fixtures.
+    const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
+    const fakeGh = 'ghp_' + '1234567890abcdefghijklmno';
+    const fakeStripe = 'sk_' + 'live_' + 'abcdefghijklmnopqrstuvwx';
+    const fakeSlack = 'xoxb-' + '1234567890-abcdef';
+    const fakeResend = 're_' + 'abcdefghijklmnopqrstuvwx';
+    const fakeWebhook = 'whsec_' + 'abcdefghijklmnopqrstuvwx';
+    const fakeJwt = 'eyJhbGciOiJIUzI1NiJ9.' + 'eyJzdWIiOiIxMjM0NTY3ODkwIn0.' + 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+
+    const log = shapeResponse(
+      {
+        data: {
+          id: '1',
+          type: 'applicationLogs',
+          attributes: {
+            content: [
+              `\x1b[31mERROR\x1b[0m AWS=${fakeAws} GH=${fakeGh}`,
+              `Stripe=${fakeStripe} Slack=${fakeSlack}`,
+              'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.sig',
+              'Cookie: laravel_session=supersecretcookie; Path=/',
+              'GET /hook?token=tok_secret123&ok=1',
+              `JWT ${fakeJwt}`,
+              `Resend=${fakeResend} Webhook=${fakeWebhook}`,
+              'APP_KEY=base64:c2VjcmV0LWFwcC1rZXk= DB_PASSWORD="my secret" CUSTOM_API_KEY=customsecret999',
+              '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----',
+            ].join('\n'),
+          },
+        },
+      },
+      { revealFields: false, revealEnv: false, maxLines: 50 },
+    );
+    assert.ok(!log.content.includes('\x1b'));
+    for (const leaked of [
+      fakeAws,
+      fakeGh,
+      fakeStripe,
+      fakeSlack,
+      'eyJhbGciOiJIUzI1NiJ9',
+      'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+      fakeResend,
+      fakeWebhook,
+      'supersecretcookie',
+      'tok_secret123',
+      'c2VjcmV0LWFwcC1rZXk=',
+      'my secret',
+      'customsecret999',
+      'MIIEowIBAAKCAQEA',
+    ]) {
+      assert.ok(!log.content.includes(leaked), `should mask ${leaked}`);
+    }
+    assert.match(log.content, /GET \/hook\?token=\[masked\]&ok=1/);
+
+    // Non-text attributes (such as cron/daemon command strings) also scrub inline secrets, and deep nesting truncates safely.
+    const job = shapeResponse(
+      {
+        data: {
+          id: '1',
+          type: 'scheduledJobs',
+          attributes: {
+            command: `curl -H "Authorization: Bearer ${fakeGh}" https://api.example/run?api_key=secret99`,
+          },
+        },
+      },
+      { revealFields: false, revealEnv: false, maxLines: 50 },
+    );
+    assert.ok(!job.command.includes(fakeGh));
+    assert.ok(!job.command.includes('secret99'));
+
+    let deep = { leaf: 'ok' };
+    for (let i = 0; i < 40; i += 1) deep = { nested: deep };
+    const shapedDeep = shapeResponse(deep, { revealFields: false, revealEnv: false, maxLines: 50 });
+    assert.ok(JSON.stringify(shapedDeep).includes('[truncated]'));
   });
 
   test('an empty body becomes a plain acknowledgement', () => {

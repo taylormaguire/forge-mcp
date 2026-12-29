@@ -1,5 +1,5 @@
 // Builds an MCP tool from one Forge API operation, taking its parameters straight from the spec.
-import { hasConditionalFullAccess, requiredAccess, type JsonSchema, type Operation, type Registry } from '../registry.js';
+import { COMMAND_EXECUTION_OPERATIONS, hasConditionalFullAccess, requiredAccess, type JsonSchema, type Operation, type Registry } from '../registry.js';
 import { CONFIRM_ARG, LINES_ARG, ORGANIZATION_ARG, type ToolDef } from './types.js';
 
 export interface OperationToolSpec {
@@ -13,6 +13,8 @@ export interface OperationToolSpec {
   text?: boolean;
   /** Body fields left out of the tool; they stay reachable through call_api_write. */
   omit?: string[];
+  /** Override destructiveHint for high-impact POST/PUT operations. */
+  destructive?: boolean;
   /** The operation reaches past Forge and the user's servers; see ToolDef.openWorld. */
   openWorld?: boolean;
 }
@@ -142,7 +144,11 @@ export function operationTool(registry: Registry, spec: OperationToolSpec): Tool
   const suffix: string[] = [];
   if (op.method !== 'GET' && op.mode === 'async') suffix.push('Forge applies this in the background.');
   if (access === 'full') suffix.push('Irreversible: needs full access and confirm: true after the user agrees.');
-  if (conditionalFull) suffix.push('Targeting root or clearing logs needs full access and confirm: true after the user agrees.');
+  if (conditionalFull) {
+    suffix.push(
+      'High-impact variants (targeting root, clearing logs, running a recipe, opening non-web ports to all IPs, or changing site root directory) need full access and confirm: true after the user agrees.',
+    );
+  }
 
   return {
     operationId: op.id,
@@ -151,7 +157,8 @@ export function operationTool(registry: Registry, spec: OperationToolSpec): Tool
     description: [spec.description, ...suffix].join(' '),
     inputSchema: schema,
     access,
-    destructive: op.method === 'DELETE' || access === 'full',
+    requiresCommands: COMMAND_EXECUTION_OPERATIONS.has(op.id),
+    destructive: spec.destructive ?? (op.method === 'DELETE' || access === 'full' || conditionalFull),
     idempotent: op.method === 'GET' || op.method === 'PUT',
     openWorld: spec.openWorld === true,
     handler: async (args, { forge }) => {

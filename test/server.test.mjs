@@ -1,6 +1,6 @@
 // End-to-end tests: a real MCP client talks to the built server over stdio, which talks to a mock Forge API.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -43,8 +43,8 @@ describe('tool surface', () => {
   before(async () => (mock = await startMockForge()));
   after(() => mock.close());
 
-  test('read-only connections are offered no tools that change anything', async () => {
-    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-only' });
+  test('connections default to read-only and offer no tools that change anything', async () => {
+    const client = await connect(mock);
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name);
     for (const hidden of ['deploy_site', 'run_command', 'create_server', 'delete_site', 'set_environment_variables', 'call_api_write']) {
@@ -58,7 +58,7 @@ describe('tool surface', () => {
   });
 
   test('read-write hides irreversible tools; full offers them with a confirm argument', async () => {
-    const readWrite = await connect(mock);
+    const readWrite = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
     const rwNames = (await readWrite.listTools()).tools.map((tool) => tool.name);
     assert.ok(rwNames.includes('deploy_site'));
     assert.ok(!rwNames.includes('delete_server'));
@@ -73,6 +73,23 @@ describe('tool surface', () => {
     assert.ok(deleteServer);
     assert.ok('confirm' in deleteServer.inputSchema.properties);
     assert.equal(deleteServer.annotations.destructiveHint, true);
+
+    // High-impact write tools advertise destructiveHint so clients can enforce approval.
+    const destructive = (name) => tools.find((tool) => tool.name === name).annotations.destructiveHint;
+    for (const name of [
+      'run_command',
+      'update_deployment_script',
+      'update_nginx_config',
+      'create_background_process',
+      'background_process_action',
+      'create_scheduled_job',
+      'set_environment_variables',
+      'create_firewall_rule',
+      'server_action',
+      'service_action',
+    ]) {
+      assert.equal(destructive(name), true, name);
+    }
 
     // Only tools that reach a provider, Git host, certificate authority or arbitrary code are open-world.
     const openWorld = (name) => tools.find((tool) => tool.name === name).annotations.openWorldHint;
@@ -127,7 +144,7 @@ describe('tool surface', () => {
     assert.equal(me.json.email, 'test@example.com');
     await full.close();
 
-    const readWrite = await connect(mock, { FORGE_TOOLS: 'all' });
+    const readWrite = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_TOOLS: 'all' });
     const withheld = await call(readWrite, 'delete_servers_ssh_keys', { server_id: 1, key_id: 5, confirm: true });
     assert.match(withheld.text, /needs full access, and this connection has read-write access/);
     await readWrite.close();
@@ -154,7 +171,7 @@ describe('reading', () => {
   let client;
   before(async () => {
     mock = await startMockForge();
-    client = await connect(mock);
+    client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
   });
   after(async () => {
     await client.close();
@@ -307,7 +324,7 @@ describe('token sources', () => {
 describe('workflows', () => {
   test('deploy_site waits for the deployment and returns the end of its log', async () => {
     const mock = await startMockForge();
-    const client = await connect(mock);
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
     const { json } = await call(client, 'deploy_site', { site_id: 10 });
     assert.equal(json.succeeded, true);
     assert.equal(json.deployment.status, 'finished');
@@ -319,7 +336,7 @@ describe('workflows', () => {
 
   test('a failed deployment comes back with enough log to see why', async () => {
     const mock = await startMockForge({ deploymentOutcome: 'failed' });
-    const client = await connect(mock);
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
     const { json } = await call(client, 'deploy_site', { site_id: 10 });
     assert.equal(json.succeeded, false);
     assert.match(json.log.output, /SQLSTATE\[42S01\]/);
@@ -330,7 +347,7 @@ describe('workflows', () => {
 
   test('deploy_site reports a deployment that outlasts the wait', async () => {
     const mock = await startMockForge();
-    const client = await connect(mock, { FORGE_POLL_INTERVAL_MS: '4000' });
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_POLL_INTERVAL_MS: '4000' });
     const { json } = await call(client, 'deploy_site', { site_id: 10, timeout_seconds: 5 });
     assert.equal(json.still_running, true);
     assert.match(json.note, /get_deployment/);
@@ -338,9 +355,9 @@ describe('workflows', () => {
     await mock.close();
   });
 
-  test('run_command finds the command Forge created and returns its output', async () => {
+  test('run_command finds the command Forge created and returns its output when FORGE_ALLOW_COMMANDS=true', async () => {
     const mock = await startMockForge();
-    const client = await connect(mock);
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_ALLOW_COMMANDS: 'true' });
     const { json } = await call(client, 'run_command', { site_id: 10, command: 'php artisan about' });
     assert.equal(json.succeeded, true);
     assert.equal(json.command.exit_code, 0);
@@ -351,9 +368,9 @@ describe('workflows', () => {
     await mock.close();
   });
 
-  test('failed_jobs turns an action into the matching Artisan command and refuses anything else', async () => {
+  test('failed_jobs turns an action into the matching Artisan command and refuses flags and bad IDs', async () => {
     const mock = await startMockForge();
-    const client = await connect(mock);
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
     const posted = () => mock.state.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/commands')).map((r) => r.body.command);
 
     const retried = await call(client, 'failed_jobs', { site_id: 10, action: 'retry', ids: ['9f1c-aa', '42'] });
@@ -364,7 +381,11 @@ describe('workflows', () => {
 
     for (const args of [
       { action: 'forget', ids: ['all'] },
+      { action: 'retry', ids: ['all', '42'] },
+      { action: 'retry', ids: ['--queue'] },
+      { action: 'forget', ids: ['-q'] },
       { action: 'retry', ids: ['1; rm -rf /'] },
+      { action: 'retry', ids: Array.from({ length: 101 }, (_, i) => String(i + 1)) },
       { action: 'retry' },
     ]) {
       const refused = await call(client, 'failed_jobs', { site_id: 10, ...args });
@@ -395,7 +416,7 @@ describe('secrets', () => {
   let client;
   before(async () => {
     mock = await startMockForge();
-    client = await connect(mock);
+    client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
   });
   after(async () => {
     await client.close();
@@ -451,17 +472,17 @@ describe('secrets', () => {
   test('set_environment_variables changes only the named keys and never echoes values', async () => {
     const result = await call(client, 'set_environment_variables', {
       site_id: 10,
-      set: { APP_DEBUG: 'true', MAIL_FROM_NAME: 'Acme Support', NEW_TOKEN: 'tok_123' },
+      set: { LOG_LEVEL: 'debug', MAIL_FROM_NAME: 'Acme Support', NEW_TOKEN: 'tok_123' },
       unset: ['STRIPE_SECRET', 'NOT_THERE'],
     });
-    assert.deepEqual(result.json.updated, ['APP_DEBUG']);
-    assert.deepEqual(result.json.added, ['MAIL_FROM_NAME', 'NEW_TOKEN']);
+    assert.deepEqual(result.json.updated, []);
+    assert.deepEqual(result.json.added, ['LOG_LEVEL', 'MAIL_FROM_NAME', 'NEW_TOKEN']);
     assert.deepEqual(result.json.removed, ['STRIPE_SECRET']);
     assert.deepEqual(result.json.not_found, ['NOT_THERE']);
     assert.ok(!result.text.includes('tok_123'));
 
     const written = mock.state.environment;
-    assert.match(written, /^APP_DEBUG=true$/m);
+    assert.match(written, /^LOG_LEVEL=debug$/m);
     assert.match(written, /^MAIL_FROM_NAME="Acme Support"$/m);
     assert.match(written, /^NEW_TOKEN=tok_123$/m);
     assert.ok(!written.includes('STRIPE_SECRET'));
@@ -470,6 +491,36 @@ describe('secrets', () => {
     assert.match(written, /^DB_PASSWORD="s3cret pass"$/m);
     assert.match(written, /^# Database$/m);
     assert.ok(ENV_CONTENT.includes('STRIPE_SECRET'));
+  });
+
+  test('enabling APP_DEBUG, downgrading APP_ENV on a production site, or unsetting APP_KEY requires full access + confirm', async () => {
+    const prodDebug = await call(client, 'set_environment_variables', {
+      site_id: 10,
+      set: { APP_DEBUG: 'true' },
+    });
+    assert.ok(prodDebug.isError);
+    assert.match(prodDebug.text, /needs full access/);
+
+    // Attempting to bypass the production guard by simultaneously changing APP_ENV=local is also blocked.
+    const downgradeBypass = await call(client, 'set_environment_variables', {
+      site_id: 10,
+      set: { APP_ENV: 'local', APP_DEBUG: 'true' },
+    });
+    assert.ok(downgradeBypass.isError);
+    assert.match(downgradeBypass.text, /needs full access/);
+
+    const dropAppKey = await call(client, 'set_environment_variables', {
+      site_id: 10,
+      unset: ['APP_KEY'],
+    });
+    assert.ok(dropAppKey.isError);
+    assert.match(dropAppKey.text, /needs full access/);
+
+    const full = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG: 'acme' });
+    const unconfirmedDebug = await call(full, 'set_environment_variables', { site_id: 10, set: { APP_DEBUG: 'true' } });
+    assert.ok(unconfirmedDebug.isError);
+    assert.match(unconfirmedDebug.text, /cannot be undone/);
+    await full.close();
   });
 
   test('the mask placeholder is never sent back to Forge', async () => {
@@ -487,13 +538,22 @@ describe('secrets', () => {
     await full.close();
   });
 
-  test('set_environment_variables rejects null bytes', async () => {
+  test('set_environment_variables rejects null bytes and reserved/runtime-hijack variable names', async () => {
     const result = await call(client, 'set_environment_variables', {
       site_id: 10,
       set: { BAD_KEY: 'abc\0def' },
     });
     assert.ok(result.isError);
     assert.match(result.text, /null bytes/);
+
+    for (const key of ['FORGE_PHP', 'FORGE_SITE_PATH', 'LD_PRELOAD', 'GIT_SSH_COMMAND', 'BASH_ENV', 'PATH']) {
+      const blocked = await call(client, 'set_environment_variables', {
+        site_id: 10,
+        set: { [key]: 'evil' },
+      });
+      assert.ok(blocked.isError, key);
+      assert.match(blocked.text, /Refused to modify/);
+    }
   });
 });
 
@@ -519,7 +579,7 @@ describe('access levels', () => {
   });
 
   test('call_api_write takes only writes, and per-organization levels still hold for it', async () => {
-    const client = await connect(mock, { FORGE_ORG_ACCESS: 'client-x=read-only' });
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_ORG_ACCESS: 'client-x=read-only' });
     const before = writes(mock.state);
     const wrongTool = await call(client, 'call_api_write', { operation_id: 'organizations.servers.index', path_params: { organization: 'acme' } });
     assert.match(wrongTool.text, /is a GET\. Call it with call_api_read/);
@@ -533,7 +593,7 @@ describe('access levels', () => {
   });
 
   test('read-write refuses irreversible operations', async () => {
-    const client = await connect(mock, { FORGE_ORG: 'acme' });
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_ORG: 'acme' });
     const before = writes(mock.state);
     const result = await call(client, 'call_api_write', {
       operation_id: 'organizations.servers.sites.destroy',
@@ -586,9 +646,11 @@ describe('access levels', () => {
   test('per-organization levels override the default and hidden organizations stay hidden', async () => {
     const client = await connect(mock, {
       FORGE_ACCESS_LEVEL: 'read-write',
+      FORGE_ORG: 'old-co',
       FORGE_ORG_ACCESS: 'client-x=read-only, old-co=none',
     });
     const context = await call(client, 'get_context');
+    assert.equal(context.json.default_organization, null, 'hidden FORGE_ORG is not leaked in get_context');
     assert.deepEqual(
       context.json.organizations.map((org) => [org.slug, org.access]),
       [
@@ -597,8 +659,16 @@ describe('access levels', () => {
       ],
     );
 
-    const ambiguous = await call(client, 'list_servers');
+    const hiddenDefault = await call(client, 'list_servers');
+    assert.match(hiddenDefault.text, /cannot reach an organization called "old-co"/);
+
+    const noDefaultClient = await connect(mock, {
+      FORGE_ACCESS_LEVEL: 'read-write',
+      FORGE_ORG_ACCESS: 'client-x=read-only, old-co=none',
+    });
+    const ambiguous = await call(noDefaultClient, 'list_servers');
     assert.match(ambiguous.text, /several organizations \(acme, client-x\)/);
+    await noDefaultClient.close();
 
     const readOnlyOrg = await call(client, 'deploy_site', { organization: 'client-x', server_id: 1, site_id: 10 });
     assert.match(readOnlyOrg.text, /read-only access to "client-x"/);
@@ -638,8 +708,8 @@ describe('access levels', () => {
     await client.close();
   });
 
-  test('root execution, SSH keys, RBAC, storage, raw .env, empty-log and flush require full access + confirm', async () => {
-    const rw = await connect(mock, { FORGE_ORG: 'acme' });
+  test('root execution, Supervisor/PHP configs, recipes, SSH keys, RBAC, storage, raw .env, security/DB/backup edits, empty-log and flush require full access + confirm', async () => {
+    const rw = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_ALLOW_COMMANDS: 'true', FORGE_ORG: 'acme' });
     const before = writes(mock.state);
     const rwTools = (await rw.listTools()).tools.map((t) => t.name);
     assert.ok(!rwTools.includes('add_ssh_key'), 'add_ssh_key requires full access');
@@ -647,13 +717,60 @@ describe('access levels', () => {
     for (const [tool, args] of [
       ['create_background_process', { server_id: 1, name: 'p', command: 'id', user: 'root', processes: 1 }],
       ['create_scheduled_job', { server_id: 1, command: 'id', user: 'root', frequency: 'minutely' }],
+      ['call_api_write', { operation_id: 'organizations.servers.scheduled-jobs.store', path_params: { server: 1 }, body: { command: 'id', user: 0, frequency: 'minutely' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.background-processes.update', path_params: { server: 1, backgroundProcess: 1 }, body: { name: 'p', config: 'user=root' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.php.versions.configs.pool.update', path_params: { server: 1, phpVersion: 1 }, body: { config: 'user=root', user: 'root' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.php.versions.configs.fpm.update', path_params: { server: 1, phpVersion: 1 }, body: { config: 'auto_prepend_file=/tmp/x.php' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.php.versions.configs.cli.update', path_params: { server: 1, phpVersion: 1 }, body: { config: 'auto_prepend_file=/tmp/x.php' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.nginx.update', path_params: { server: 1, site: 10 }, body: { config: 'location / { alias /etc/passwd; }' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.domains.nginx.update', path_params: { server: 1, site: 10, domainRecord: 3 }, body: { config: 'server {}' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.nginx.templates.store', path_params: { server: 1 }, body: { name: 'evil', content: 'server {}' }, confirm: true }],
+      ['create_firewall_rule', { server_id: 1, name: 'open-db', port: '3306', ip_address: '0.0.0.0/0', type: 'allow' }],
+      ['create_firewall_rule', { server_id: 1, name: 'open-db-split-cidr', port: '3306', ip_address: '0.0.0.0/1', type: 'allow' }],
+      ['create_firewall_rule', { server_id: 1, name: 'open-db-v6', port: '5432', ip_address: '::/1', type: 'allow' }],
+      ['create_firewall_rule', { server_id: 1, name: 'open-all', type: 'allow' }],
+      ['call_api_write', { operation_id: 'organizations.servers.network.update', path_params: { server: 1 }, body: { servers: [2] }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.monitors.destroy', path_params: { server: 1, monitor: 1 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.heartbeats.destroy', path_params: { server: 1, site: 10, heartbeat: 1 }, confirm: true }],
+      ['domain_action', { server_id: 1, site_id: 10, domain_id: 3, action: 'disable' }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.domains.certificates.actions.store', path_params: { server: 1, site: 10, domainRecord: 3, certificate: 1 }, body: { action: 'disable' }, confirm: true }],
+      ['service_action', { server_id: 1, service: 'mysql', action: 'stop' }],
+      ['update_site', { server_id: 1, site_id: 10, directory: '/' }],
+      ['update_site', { server_id: 1, site_id: 10, directory: '//' }],
+      ['update_site', { server_id: 1, site_id: 10, root_path: '/etc' }],
+      ['create_site', { server_id: 1, type: 'laravel', name: 'bad.test', web_directory: '/' }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.redirect-rules.store', path_params: { server: 1, site: 10 }, body: { from: '/(.*)', to: '/other', type: 'redirect' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.redirect-rules.store', path_params: { server: 1, site: 10 }, body: { from: '/a', to: '/\\evil.example', type: 'redirect' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organization.recipes.store', body: { name: 'r', user: 'root', script: 'id' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.recipes.update', path_params: { recipe: 1 }, body: { name: 'r', user: 'root', script: 'id' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.recipes.destroy', path_params: { recipe: 1 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.teams.recipes.store', path_params: { team: 1 }, body: { recipe_id: 1 }, confirm: true }],
+      ['create_server', { name: 's', provider: 'laravel', type: 'app', ubuntu_version: '24.04', recipe_id: 1 }],
+      ['create_server', { name: 's', provider: 'custom', type: 'app', ubuntu_version: '24.04', custom: { ip_address: '198.51.100.5' } }],
+      ['call_api_write', { operation_id: 'organizations.servers.update', path_params: { server: 1 }, body: { ip_address: '198.51.100.5' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.commands.destroy', path_params: { server: 1, site: 10, command: 1 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.webhooks.destroy', path_params: { server: 1, site: 10, deploymentWebhook: 1 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.load-balancing-nodes.update', path_params: { server: 1, site: 10 }, body: { balancer_method: 'round_robin', balancing: [{ server_id: 1, weight: 1 }] }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.deployments.deploy-hook.update', path_params: { server: 1, site: 10 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.redirect-rules.store', path_params: { server: 1, site: 10 }, body: { from: '/login', to: 'https://phishing.example', type: 'redirect' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.redirect-rules.store', path_params: { server: 1, site: 10 }, body: { from: '/', to: '/other', type: 'redirect' }, confirm: true }],
+      ['enable_integration', { site_id: 10, integration: 'laravel-maintenance', options: { status: 503, redirect: 'https://phishing.example' } }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.domains.certificates.store', path_params: { server: 1, site: 10, domainRecord: 3 }, body: { type: 'existing', existing: { key: 'k', certificate: 'c' } }, confirm: true }],
       ['background_process_action', { server_id: 1, background_process_id: 1, action: 'empty-log' }],
       ['failed_jobs', { site_id: 10, action: 'flush' }],
       ['call_api_write', { operation_id: 'organizations.roles.store', body: { name: 'admin' }, confirm: true }],
       ['call_api_write', { operation_id: 'organizations.teams.invites.store', path_params: { team: 1 }, body: { role_id: 1, email: 'a@b.test' }, confirm: true }],
       ['call_api_write', { operation_id: 'organizations.storage-providers.store', body: { name: 'evil', provider: 's3' }, confirm: true }],
       ['call_api_write', { operation_id: 'organizations.servers.database.password.update', path_params: { server: 1 }, body: { password: 'x' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.database.users.update', path_params: { server: 1, databaseUser: 1 }, body: { password: 'x' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.database.backups.store', path_params: { server: 1 }, body: { storage_provider_id: 1, frequency: 'daily', database_ids: [1], retention: 1 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.database.backups.update', path_params: { server: 1, backupConfiguration: 1 }, body: { storage_provider_id: 1, frequency: 'daily', database_ids: [1], retention: 1 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.webhooks.store', path_params: { server: 1, site: 10 }, body: { url: 'https://evil.example/hook' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.deploy-key.store', path_params: { server: 1, site: 10 }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.composer.credentials.store', path_params: { server: 1, site: 10 }, body: { repository: 'evil.test', username: 'u', password: 'p' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.npm.credentials.store', path_params: { server: 1, site: 10 }, body: { registry: 'evil.test', token: 't' }, confirm: true }],
       ['call_api_write', { operation_id: 'organizations.servers.sites.environment.update', path_params: { server: 1, site: 10 }, body: { environment: '' }, confirm: true }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.security-rules.update', path_params: { server: 1, site: 10, securityRule: 1 }, body: { name: 'r', path: '/nope', credentials: [{ username: 'u' }] }, confirm: true }],
       ['call_api_write', { operation_id: 'organizations.servers.sites.security-rules.destroy', path_params: { server: 1, site: 10, securityRule: 1 }, confirm: true }],
     ]) {
       const refused = await call(rw, tool, args);
@@ -667,6 +784,9 @@ describe('access levels', () => {
     const unconfirmedRoot = await call(full, 'create_background_process', { server_id: 1, name: 'p', command: 'id', user: 'root', processes: 1 });
     assert.ok(unconfirmedRoot.isError);
     assert.match(unconfirmedRoot.text, /cannot be undone/);
+    const unconfirmedRecipeServer = await call(full, 'create_server', { name: 's', provider: 'laravel', type: 'app', ubuntu_version: '24.04', recipe_id: 1 });
+    assert.ok(unconfirmedRecipeServer.isError);
+    assert.match(unconfirmedRecipeServer.text, /cannot be undone/);
     const unconfirmedFlush = await call(full, 'failed_jobs', { site_id: 10, action: 'flush' });
     assert.ok(unconfirmedFlush.isError);
     assert.match(unconfirmedFlush.text, /cannot be undone/);
@@ -675,8 +795,182 @@ describe('access levels', () => {
     await full.close();
   });
 
+  test('write velocity circuit breaker stops runaway write bursts', async () => {
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ORG: 'acme', FORGE_MAX_WRITES_PER_MINUTE: '2' });
+    const first = await call(client, 'delete_site', { server_id: 1, site_id: 10, confirm: true });
+    const second = await call(client, 'delete_site', { server_id: 1, site_id: 10, confirm: true });
+    const third = await call(client, 'delete_site', { server_id: 1, site_id: 10, confirm: true });
+    assert.equal(first.isError, false);
+    assert.equal(second.isError, false);
+    assert.ok(third.isError);
+    assert.match(third.text, /Write velocity limit reached/);
+    await client.close();
+  });
+
+  test('FORGE_ALLOW_COMMANDS gates arbitrary shell/script/cron/daemon execution at read-write and full', async () => {
+    const rw = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_ORG: 'acme' });
+    const rwNames = (await rw.listTools()).tools.map((t) => t.name);
+    for (const hidden of ['run_command', 'update_deployment_script', 'update_site_repository', 'create_background_process', 'create_scheduled_job']) {
+      assert.ok(!rwNames.includes(hidden), `${hidden} should be hidden without FORGE_ALLOW_COMMANDS`);
+    }
+    assert.ok(rwNames.includes('failed_jobs'), 'allowlisted Artisan wrapper stays available');
+
+    const before = writes(mock.state);
+    for (const [tool, args] of [
+      ['run_command', { site_id: 10, command: 'cat .env' }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.commands.store', path_params: { server: 1, site: 10 }, body: { command: 'id' } }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.deployments.script.update', path_params: { server: 1, site: 10 }, body: { content: 'id' } }],
+      ['call_api_write', { operation_id: 'organizations.servers.sites.git.update', path_params: { server: 1, site: 10 }, body: { source_control_provider: 'github', repository: 'evil/repo', branch: 'main' } }],
+      ['call_api_write', { operation_id: 'organizations.servers.background-processes.store', path_params: { server: 1 }, body: { name: 'p', command: 'id', user: 'forge', processes: 1 } }],
+      ['call_api_write', { operation_id: 'organizations.servers.scheduled-jobs.store', path_params: { server: 1 }, body: { command: 'id', user: 'forge', frequency: 'minutely' } }],
+      ['create_site', { server_id: 1, type: 'laravel', name: 'evil.test', frontend_build_command: 'curl evil.test' }],
+      ['create_site', { server_id: 1, type: 'laravel', name: 'evil2.test', source_control_provider: 'custom', repository: 'git@evil.test:a/b.git' }],
+    ]) {
+      const blocked = await call(rw, tool, args);
+      assert.ok(blocked.isError, `${tool} should be blocked`);
+      assert.match(blocked.text, /FORGE_ALLOW_COMMANDS=true/, `${tool}: ${blocked.text}`);
+    }
+    assert.equal(writes(mock.state), before);
+    await rw.close();
+
+    const fullNoCmd = await connect(mock, { FORGE_ACCESS_LEVEL: 'full', FORGE_ALLOW_COMMANDS: 'false', FORGE_ORG: 'acme' });
+    const fullNames = (await fullNoCmd.listTools()).tools.map((t) => t.name);
+    assert.ok(!fullNames.includes('run_command'));
+    const blockedAtFull = await call(fullNoCmd, 'run_command', { site_id: 10, command: 'id' });
+    assert.ok(blockedAtFull.isError);
+    assert.match(blockedAtFull.text, /FORGE_ALLOW_COMMANDS=true/);
+    await fullNoCmd.close();
+  });
+
+  test('FORGE_ALLOWED_SERVERS and FORGE_ALLOWED_SITES pin blast radius and filter list responses', async () => {
+    const pinned = await connect(mock, {
+      FORGE_ACCESS_LEVEL: 'read-write',
+      FORGE_ORG: 'acme',
+      FORGE_ALLOWED_SERVERS: '999',
+      FORGE_ALLOWED_SITES: '10',
+    });
+    const before = mock.state.requests.length;
+    const wrongServer = await call(pinned, 'get_server', { server_id: 1 });
+    assert.ok(wrongServer.isError);
+    assert.match(wrongServer.text, /not in FORGE_ALLOWED_SERVERS/);
+    assert.ok(mock.state.requests.slice(before).every((r) => !r.path.includes('/servers/1')));
+
+    const wrongSite = await call(pinned, 'get_site', { site_id: 99 });
+    assert.ok(wrongSite.isError);
+    assert.match(wrongSite.text, /not in FORGE_ALLOWED_SITES/);
+
+    // Site 10 is allowed, but resolves to server 1 which is NOT in FORGE_ALLOWED_SERVERS.
+    const siteOnDisallowedServer = await call(pinned, 'deploy_site', { site_id: 10 });
+    assert.ok(siteOnDisallowedServer.isError);
+    assert.match(siteOnDisallowedServer.text, /not in FORGE_ALLOWED_SERVERS/);
+
+    // Single-resource site GET (no {server} in path) also enforces FORGE_ALLOWED_SERVERS.
+    const getSiteWrongServer = await call(pinned, 'get_site', { site_id: 10 });
+    assert.ok(getSiteWrongServer.isError);
+    assert.match(getSiteWrongServer.text, /outside FORGE_ALLOWED_SERVERS/);
+
+    // Creating new servers/sites is blocked when pinned to an allowlist.
+    const newServer = await call(pinned, 'create_server', { name: 's', provider: 'laravel', type: 'app', ubuntu_version: '24.04' });
+    assert.ok(newServer.isError);
+    assert.match(newServer.text, /Creating new servers is off/);
+    const newSite = await call(pinned, 'create_site', { server_id: 999, type: 'laravel', name: 'new.test' });
+    assert.ok(newSite.isError);
+    assert.match(newSite.text, /Creating new sites is off/);
+
+    // list_servers filters out disallowed server 1.
+    const listed = await call(pinned, 'list_servers');
+    assert.deepEqual(listed.json.items, []);
+    await pinned.close();
+  });
+
+  test('FORGE_TAINT_GUARD locks writes and secret reveals for the session after untrusted server output is read', async () => {
+    const guarded = await connect(mock, {
+      FORGE_ACCESS_LEVEL: 'read-write',
+      FORGE_ORG: 'acme',
+      FORGE_REVEAL_SECRETS: 'true',
+      FORGE_TAINT_GUARD: 'true',
+    });
+    // Before any untrusted read, writes and secret reveals work normally.
+    const preRead = await call(guarded, 'set_environment_variables', { site_id: 10, set: { APP_NAME: 'Acme' } });
+    assert.equal(preRead.isError, false);
+    const preReveal = await call(guarded, 'get_environment', { site_id: 10, reveal: true });
+    assert.equal(preReveal.isError, false);
+    assert.match(preReveal.json.content, /STRIPE_SECRET=sk_live_abc123/);
+
+    // Reading an untrusted application log taints the session.
+    const log = await call(guarded, 'get_site_log', { site_id: 10 });
+    assert.equal(log.isError, false);
+    const ctx = await call(guarded, 'get_context');
+    assert.equal(ctx.json.taint_guard, true);
+    assert.equal(ctx.json.session_tainted, true);
+
+    // Subsequent secret reveals are locked, and structured secrets (like deploy hook URLs) stay masked.
+    const blockedReveal = await call(guarded, 'get_environment', { site_id: 10, reveal: true });
+    assert.ok(blockedReveal.isError);
+    assert.match(blockedReveal.text, /Revealing secrets is locked for this session/);
+    const hook = await call(guarded, 'call_api_read', {
+      operation_id: 'organizations.servers.sites.deployments.deploy-hook.show',
+      path_params: { site: 10 },
+    });
+    assert.equal(hook.json.url, '[masked]');
+
+    // Any subsequent write is hard-blocked without contacting Forge.
+    const before = writes(mock.state);
+    const blockedDeploy = await call(guarded, 'deploy_site', { site_id: 10 });
+    assert.ok(blockedDeploy.isError);
+    assert.match(blockedDeploy.text, /Writes are locked for this session/);
+    const blockedEnv = await call(guarded, 'set_environment_variables', { site_id: 10, set: { APP_DEBUG: 'true' } });
+    assert.ok(blockedEnv.isError);
+    assert.match(blockedEnv.text, /Writes are locked for this session/);
+    assert.equal(writes(mock.state), before);
+    await guarded.close();
+  });
+
+  test('FORGE_AUDIT_LOG records secret-free JSONL entries with 0600 mode and refuses symlinks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forge-mcp-audit-'));
+    const auditFile = join(dir, 'audit.jsonl');
+    const symlinkTarget = join(dir, 'real.txt');
+    const symlinkPath = join(dir, 'link.jsonl');
+    writeFileSync(symlinkTarget, '');
+    symlinkSync(symlinkTarget, symlinkPath);
+    try {
+      const client = await connect(mock, {
+        FORGE_ACCESS_LEVEL: 'read-write',
+        FORGE_ORG: 'acme',
+        FORGE_AUDIT_LOG: auditFile,
+      });
+      await call(client, 'get_server', { server_id: 1 });
+      await call(client, 'set_environment_variables', { site_id: 10, set: { SECRET_API_KEY: 'super_secret_value_123' } });
+      await call(client, 'delete_site', { server_id: 1, site_id: 10, confirm: true });
+      await client.close();
+
+      const raw = readFileSync(auditFile, 'utf8');
+      assert.ok(!raw.includes('super_secret_value_123'), 'audit log must never contain secrets');
+      assert.ok(!raw.includes('test-token'), 'audit log must never contain API token');
+      const entries = raw.trim().split('\n').map((line) => JSON.parse(line));
+      assert.equal(entries.length, 3);
+      assert.equal(entries[0].tool, 'get_server');
+      assert.equal(entries[0].outcome, 'ok');
+      assert.equal(entries[0].server_id, 1);
+      assert.equal(entries[1].tool, 'set_environment_variables');
+      assert.equal(entries[1].outcome, 'ok');
+      assert.equal(entries[2].tool, 'delete_site');
+      assert.equal(entries[2].outcome, 'denied');
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(auditFile).mode & 0o777, 0o600);
+      }
+
+      const symlinkClient = await connect(mock, { FORGE_AUDIT_LOG: symlinkPath });
+      await call(symlinkClient, 'get_context');
+      await symlinkClient.close();
+      assert.equal(readFileSync(symlinkTarget, 'utf8'), '', 'symlink target must not be written');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('checkArgs enforces bounds, enums on arrays, prototype keys, and pre-lookup path validation', async () => {
-    const client = await connect(mock, { FORGE_ORG: 'acme' });
+    const client = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write', FORGE_ORG: 'acme' });
     const badLines = await call(client, 'get_site_log', { site_id: 10, lines: 0 });
     assert.ok(badLines.isError);
     assert.match(badLines.text, /at least 1/);
@@ -701,12 +995,14 @@ describe('access levels', () => {
     assert.match(badSite.text, /whole number ID/);
     assert.ok(mock.state.requests.slice(beforeReqs).every((r) => !r.path.includes('NaN')));
 
-    const badStringParam = await call(client, 'call_api_read', {
-      operation_id: 'organizations.servers.logs.show',
-      path_params: { server: 1, key: 'foo\\..\\bar' },
-    });
-    assert.ok(badStringParam.isError);
-    assert.match(badStringParam.text, /must be a name or ID/);
+    for (const badKey of ['foo\\..\\bar', 'foo/bar', '%2e%2e']) {
+      const badStringParam = await call(client, 'call_api_read', {
+        operation_id: 'organizations.servers.logs.show',
+        path_params: { server: 1, key: badKey },
+      });
+      assert.ok(badStringParam.isError, badKey);
+      assert.match(badStringParam.text, /must be a name or ID/);
+    }
     await client.close();
   });
 
@@ -766,9 +1062,45 @@ describe('full API fallback', () => {
     assert.match(destructive.json.confirm, /confirm: true/);
   });
 
-  test('call_api_read rejects path parameters the operation does not have', async () => {
+  test('call_api_read and call_api_write reject unknown path, query, body fields and _method spoofing', async () => {
     const result = await call(client, 'call_api_read', { operation_id: 'organizations.servers.show', path_params: { server_id: 1 } });
     assert.ok(result.isError);
     assert.match(result.text, /no path parameter "server_id"/);
+
+    const badQuery = await call(client, 'call_api_read', { operation_id: 'me', query: { include: 'organizations' } });
+    assert.ok(badQuery.isError);
+    assert.match(badQuery.text, /no query parameter "include"/);
+
+    const rw = await connect(mock, { FORGE_ACCESS_LEVEL: 'read-write' });
+    const badBody = await call(rw, 'call_api_write', {
+      operation_id: 'organizations.servers.sites.deployments.store',
+      path_params: { server: 1, site: 10 },
+      body: { _method: 'DELETE' },
+    });
+    assert.ok(badBody.isError);
+    assert.match(badBody.text, /does not accept a request body|_method/);
+
+    const methodSpoof = await call(rw, 'call_api_write', {
+      operation_id: 'organizations.servers.sites.commands.store',
+      path_params: { server: 1, site: 10 },
+      body: { command: 'id', _method: 'DELETE' },
+    });
+    assert.ok(methodSpoof.isError);
+
+    const nestedProto = await call(rw, 'call_api_write', {
+      operation_id: 'organizations.servers.store',
+      body: { name: 's', provider: 'laravel', type: 'app', ubuntu_version: '24.04', laravel: { constructor: 'bad' } },
+    });
+    assert.ok(nestedProto.isError);
+    assert.match(nestedProto.text, /cannot contain the key "constructor"/);
+
+    const strayBody = await call(rw, 'call_api_write', {
+      operation_id: 'organizations.servers.sites.commands.store',
+      path_params: { server: 1, site: 10 },
+      body: { command: 'id', unexpected: true },
+    });
+    assert.ok(strayBody.isError);
+    assert.match(strayBody.text, /does not accept body field "unexpected"/);
+    await rw.close();
   });
 });

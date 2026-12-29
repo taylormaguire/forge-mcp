@@ -2,6 +2,7 @@
 // FORGE_API_TOKEN_COMMAND, then the token saved in the system keychain by `forge-mcp login`.
 import { resolve } from 'node:path';
 import type { Config } from './config.js';
+import { sanitizeUntrustedText } from './format.js';
 import { runProcess, SecretStoreError, systemSecretStore, type Runner, type SecretStore } from './secret-store.js';
 
 export type TokenSource = 'environment' | 'command' | 'keychain';
@@ -17,9 +18,14 @@ export class TokenError extends Error {}
 const PACKAGE = '@taylormaguire/forge-mcp';
 const TOKEN_PAGE = 'https://forge.laravel.com/profile/api';
 
+const MAX_TOKEN_LENGTH = 4096;
+
 /** Says what is wrong with a value offered as a token, or undefined when it looks usable. */
 export function tokenProblem(value: string): string | undefined {
   if (value === '') return 'No token was given.';
+  if (value.length > MAX_TOKEN_LENGTH) {
+    return 'That value is too long to be a Forge API token.';
+  }
   // The token travels in an HTTP header, so anything else means a bad paste.
   if (!/^[\x21-\x7e]+$/.test(value)) {
     return 'That does not look like a Forge API token: it contains spaces, line breaks or other characters a token cannot have.';
@@ -129,7 +135,8 @@ export class TokenProvider {
     if (result.code !== 0) {
       const reason = result.code === null ? result.stderr.trim() || 'it could not be run' : `exit code ${result.code}`;
       // Only stderr is quoted. stdout is where the token would be.
-      const said = result.code === null ? '' : (result.stderr.trim().split('\n')[0] ?? '').slice(0, 200);
+      const rawSaid = result.code === null ? '' : (result.stderr.trim().split('\n')[0] ?? '').slice(0, 200);
+      const said = sanitizeUntrustedText(rawSaid).text;
       throw new TokenError(`FORGE_API_TOKEN_COMMAND failed (${reason})${said ? `: ${said}` : '.'}`);
     }
     const token = result.stdout.split('\n').map((line) => line.trim()).find((line) => line !== '');

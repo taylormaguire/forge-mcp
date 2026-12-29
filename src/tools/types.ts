@@ -16,6 +16,8 @@ export interface ToolDef {
   inputSchema: JsonSchema & { type: 'object'; properties: Record<string, JsonSchema> };
   /** The lowest access level at which the tool can do anything. */
   access: GrantLevel;
+  /** True when the tool runs arbitrary commands/scripts and requires FORGE_ALLOW_COMMANDS=true (or full access). */
+  requiresCommands?: boolean;
   /** Whether the tool only reads. Defaults to true for tools available at read-only access. */
   readOnly?: boolean;
   destructive?: boolean;
